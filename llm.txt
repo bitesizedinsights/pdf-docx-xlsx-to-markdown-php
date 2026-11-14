@@ -23,6 +23,9 @@ Key facts: package `bitesizedinsights/pdf-docx-xlsx-to-markdown`, install with `
 - `ApiException`: failed requests, malformed responses, failed or timed-out runs, unmappable dataset items (message names the item index)
 - A single bad document does not throw; it returns a ConvertedDocument with status failed, errorCode and error.
 
+## Limits
+- Free Apify plan: 5 runs in total, each converting at most 3 documents (URLs) of at most 5 pages each; Console test runs have the same cap
+
 ## Example
 ```php
 use DocumentToMarkdown\Client;

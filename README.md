@@ -78,6 +78,8 @@ A flat start fee of $0.00005 per run and a platform fee of $0.00001 per result r
 - 50 pages of digital PDF: 50 x $0.0025 = $0.125 (plus $0.00006 start and row fees)
 - 20 scanned pages with OCR: 20 x $0.008 = $0.16
 
+Free-plan users get 5 runs in total; each free run converts at most 3 documents (URLs) of at most 5 pages each. Console test runs have the same cap.
+
 See the [Actor page](https://apify.com/bite-sized-insights/document-to-markdown) for current prices. [Run Document to Markdown on Apify](https://apify.com/bite-sized-insights/document-to-markdown).
 
 ## Use Cases
