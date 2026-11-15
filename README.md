@@ -162,10 +162,12 @@ use DocumentToMarkdown\Client;
 use DocumentToMarkdown\Config;
 
 $client = (new Client(new Config(
-    timeout: 900,        // seconds to wait for the run, default 600
+    timeout: 900,        // seconds to wait for the run, default 600; the run is aborted when it expires
     requestTimeout: 60,  // seconds per HTTP request, default 90
 )))->setApifyKey($apiToken);
 ```
+
+When `timeout` expires, the client asks Apify to abort the run (best effort, with a request timeout of at most 10 seconds) so it does not keep running and billing, then throws an `ApiException` saying `... and was aborted` with the run ID in `$e->runId`. If the abort request itself fails, the original message without `and was aborted` is thrown. FAILED, ABORTED and TIMED-OUT runs, rate limits and connection errors never trigger an abort. To stop a run yourself, call `$client->abort($runId)`, which returns the run data (status usually `ABORTING` or `ABORTED`).
 
 `Config` also takes `actorId` (default `bite-sized-insights/document-to-markdown`) and `baseUrl`. The second `Client` argument accepts any Guzzle `ClientInterface`.
 
@@ -188,7 +190,7 @@ $client = (new Client(new Config(maxRetries: 5, retryBaseDelay: 2.0, retryMaxDel
 - `InvalidArgumentException`: thrown before any request when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
 - `MissingApiKeyException` (extends `ApiException`): no key via `setApifyKey()` and neither `APIFY_API_TOKEN` nor `APIFY_TOKEN` is set.
 - `RateLimitException` (extends `ApiException`): HTTP 429, with `retryAfter` in seconds.
-- `ApiException`: failed requests, malformed responses, runs that end as `FAILED`, `ABORTED` or `TIMED-OUT`, runs that exceed `timeout`, and dataset items that cannot be mapped (the message names the item index).
+- `ApiException`: failed requests, malformed responses, runs that end as `FAILED`, `ABORTED` or `TIMED-OUT`, runs that exceed `timeout` (aborted, see above), and dataset items that cannot be mapped (the message names the item index). `ApiException::$runId` holds the Apify run ID when a run is involved.
 
 A single bad document does not throw: it comes back with `status` `failed`, an `errorCode` and an `error` message.
 

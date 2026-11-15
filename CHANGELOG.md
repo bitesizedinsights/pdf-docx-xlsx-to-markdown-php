@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- When `Config::$timeout` expires while waiting for a run, the client now aborts the run (best effort, request timeout at most 10 seconds, abort errors are swallowed) so it no longer keeps running and billing. The thrown `ApiException` says `and was aborted` only when the abort succeeded.
+- `Client::abort(string $runId)` to stop a run.
+- `ApiException::$runId`, set for run-related errors.
+
 ## [0.2.0] - 2026-11-15
 
 ### Changed

@@ -16,6 +16,7 @@ use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
 use InvalidArgumentException;
 use JsonException;
+use Throwable;
 
 final class Client
 {
@@ -160,17 +161,16 @@ final class Client
             }
 
             if (is_string($status) && in_array($status, self::FAILED_STATUSES, true)) {
-                throw new ApiException("Actor run ended with status {$status}");
+                $failedId = $run['id'] ?? null;
+
+                throw new ApiException(
+                    "Actor run ended with status {$status}",
+                    runId: is_string($failedId) ? $failedId : null,
+                );
             }
 
             if (! is_string($status) || ! in_array($status, self::RUNNING_STATUSES, true)) {
                 throw new ApiException('Invalid API response: missing or unknown run status');
-            }
-
-            $remaining = $deadline - time();
-
-            if ($remaining <= 0) {
-                throw new ApiException("Actor run did not finish within {$this->config->timeout} seconds");
             }
 
             $runId = $run['id'] ?? null;
@@ -179,10 +179,51 @@ final class Client
                 throw new ApiException('Invalid API response: missing run ID');
             }
 
+            $remaining = $deadline - time();
+
+            if ($remaining <= 0) {
+                $suffix = $this->tryAbort($runId) ? ' and was aborted' : '';
+
+                throw new ApiException(
+                    "Actor run did not finish within {$this->config->timeout} seconds{$suffix}",
+                    runId: $runId,
+                );
+            }
+
             $result = $this->request('GET', "/actor-runs/{$runId}", [
                 'query' => ['waitForFinish' => min(self::MAX_WAIT_SECONDS, $remaining)],
             ]);
             $run = $this->runData($result);
+        }
+    }
+
+    /**
+     * Ask Apify to stop a run. Returns the run data in its new state, usually ABORTING or ABORTED.
+     *
+     * @return array<mixed>
+     *
+     * @throws ApiException
+     * @throws RateLimitException
+     */
+    public function abort(string $runId): array
+    {
+        return $this->runData($this->request('POST', '/actor-runs/'.rawurlencode($runId).'/abort'));
+    }
+
+    /** Best-effort abort with a short request timeout; true when Apify accepted it, never throws. */
+    private function tryAbort(string $runId): bool
+    {
+        try {
+            $this->request(
+                'POST',
+                '/actor-runs/'.rawurlencode($runId).'/abort',
+                [],
+                min(10, $this->config->requestTimeout),
+            );
+
+            return true;
+        } catch (Throwable) {
+            return false;
         }
     }
 
@@ -264,13 +305,13 @@ final class Client
      * @throws ApiException
      * @throws RateLimitException
      */
-    private function request(string $method, string $path, array $options = []): array
+    private function request(string $method, string $path, array $options = [], ?int $timeout = null): array
     {
         $options['headers'] = [
             'Authorization' => 'Bearer '.$this->resolveApiKey(),
             'Accept' => 'application/json',
         ];
-        $options['timeout'] = $this->config->requestTimeout;
+        $options['timeout'] = $timeout ?? $this->config->requestTimeout;
 
         for ($attempt = 0; ; $attempt++) {
             try {

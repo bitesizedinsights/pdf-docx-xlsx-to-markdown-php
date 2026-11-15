@@ -105,6 +105,80 @@ test('throws when the run does not finish in time', function () {
         ->toThrow(ApiException::class, 'did not finish within 0 seconds');
 });
 
+test('aborts the run once when the timeout expires', function () {
+    $history = [];
+    $client = makeClient(
+        [runResponse('RUNNING'), runResponse('ABORTING')],
+        $history,
+        new Config(timeout: 0, maxRetries: 0),
+    );
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('expected ApiException');
+    } catch (ApiException $e) {
+        expect($e->getMessage())->toBe('Actor run did not finish within 0 seconds and was aborted')
+            ->and($e->runId)->toBe('run1');
+    }
+
+    expect($history)->toHaveCount(2);
+    $abort = $history[1]['request'];
+    expect($abort->getMethod())->toBe('POST')
+        ->and($abort->getUri()->getPath())->toEndWith('/actor-runs/run1/abort')
+        ->and($abort->getHeaderLine('Authorization'))->toBe('Bearer test-token');
+});
+
+test('a failing abort keeps the original timeout error', function (mixed $failure) {
+    $history = [];
+    $client = makeClient(
+        [runResponse('RUNNING'), $failure],
+        $history,
+        new Config(timeout: 0, maxRetries: 0),
+    );
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('expected ApiException');
+    } catch (ApiException $e) {
+        expect($e->getMessage())->toBe('Actor run did not finish within 0 seconds')
+            ->and($e->runId)->toBe('run1');
+    }
+
+    expect($history)->toHaveCount(2);
+})->with([
+    'server error' => fn () => jsonResponse(500, []),
+    'connection error' => fn () => new ConnectException('boom', new Request('POST', '/')),
+]);
+
+test('does not abort on success or failed runs', function () {
+    $history = [];
+    $client = makeClient([runResponse(), jsonResponse(200, [])], $history);
+    $client->convert(['https://example.com/a.pdf']);
+    expect($history)->toHaveCount(2);
+
+    $history = [];
+    $client = makeClient([runResponse('FAILED')], $history);
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+    } catch (ApiException $e) {
+        expect($e->runId)->toBe('run1');
+    }
+
+    expect($history)->toHaveCount(1);
+});
+
+test('abort() posts to the abort endpoint and returns the run data', function () {
+    $history = [];
+    $client = makeClient([runResponse('ABORTING')], $history);
+
+    $run = $client->abort('run/1');
+
+    expect($run['status'])->toBe('ABORTING')
+        ->and($history[0]['request']->getMethod())->toBe('POST')
+        ->and($history[0]['request']->getUri()->getPath())->toEndWith('/actor-runs/run%2F1/abort');
+});
+
 test('throws on failed run status', function (string $status) {
     $client = makeClient([runResponse($status)]);
 
