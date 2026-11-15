@@ -240,7 +240,7 @@ No. Tables, chunks and the per-page text are part of the page price.
 ## Requirements
 
 - PHP 8.3 or newer
-- Guzzle 7
+- Guzzle 7 or 8
 - An [Apify API token](https://console.apify.com/settings/integrations)
 
 Contributing and running the tests: see [CONTRIBUTING.md](CONTRIBUTING.md).
