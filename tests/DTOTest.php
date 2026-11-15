@@ -141,3 +141,16 @@ test('toArray uses the Actor field names', function () {
         ->and($array['tables'][0])->toHaveKeys(['index', 'page', 'markdown', 'rows'])
         ->and($array['chunks'][0])->toHaveKeys(['index', 'text', 'pages', 'heading', 'tokens']);
 });
+
+test('page, table and chunk serialize on their own and round trip', function () {
+    $page = Page::fromArray(['page' => 2, 'text' => 'Hi', 'ocr' => true, 'method' => null]);
+    $table = Table::fromArray(['index' => 0, 'page' => null, 'markdown' => '|a|', 'rows' => [['a', 'b']]]);
+    $chunk = Chunk::fromArray(['index' => 1, 'text' => 'T', 'pages' => [1, 2], 'heading' => null, 'tokens' => 3]);
+
+    expect(json_encode($page))->toBe('{"page":2,"text":"Hi","ocr":true,"method":null}')
+        ->and(json_encode($table))->toBe('{"index":0,"page":null,"markdown":"|a|","rows":[["a","b"]]}')
+        ->and(json_encode($chunk))->toBe('{"index":1,"text":"T","pages":[1,2],"heading":null,"tokens":3}')
+        ->and(Page::fromArray($page->toArray()))->toEqual($page)
+        ->and(Table::fromArray($table->toArray()))->toEqual($table)
+        ->and(Chunk::fromArray($chunk->toArray()))->toEqual($chunk);
+});
