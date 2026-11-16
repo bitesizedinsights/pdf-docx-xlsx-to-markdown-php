@@ -15,7 +15,7 @@ test('enum values', function (string $enum, array $values) {
     'page method' => [PageMethod::class, ['fast', 'layout', 'ocr', 'native']],
     'error code' => [ErrorCode::class, [
         'blocked_url', 'download_failed', 'too_large', 'unsupported_format', 'invalid_document',
-        'too_many_pages', 'conversion_failed', 'service_unavailable',
+        'too_many_pages', 'conversion_failed', 'service_unavailable', 'time_limit',
     ]],
 ]);
 

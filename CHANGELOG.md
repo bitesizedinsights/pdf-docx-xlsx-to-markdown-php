@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `ErrorCode::TimeLimit` (`time_limit`): a document the Actor skipped because too little time was left in the run (not billed); `getErrorCode()` now returns it instead of null.
+- `Results` helpers for documents without a result row: `inputCount()`, `missingIndexes()`, `isComplete()` and `unprocessed()`, matching rows by normalized `url`. `convert()` returns one row per processed document, in the Actor's finishing order, with fewer rows on the free plan (first 3), with duplicate URLs, at the spending limit or after a shutdown. A row with an error code, including `time_limit`, counts as processed. Docblock, README and llm.txt no longer say "one result per URL, in order".
 - `SpendingLimitException` (extends `ApiException`, final): thrown for HTTP 402 (Apify monthly usage or spending limit reached) instead of a generic `ApiException`. Code 402, `$errorType` (`?string`, Apify's error `type`, null if the body is unparseable), message from the API (control characters stripped, capped at 500 characters). Never retried.
 - `ApiException::$statusMessage` (`?string`, last optional constructor argument): the run's own status message, capped at 2000 characters, set for failed runs and for timeout errors when known.
 - `Config::$runTimeout` (`?int` seconds, default null = `Config::$timeout`, 0 = none, negative values throw `InvalidArgumentException`) and the optional last argument `runTimeout` of `Client::convert()` to override it per call. Applied only to the run-start request, never to polling, abort or dataset requests; separate from `Config::$requestTimeout`.

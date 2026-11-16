@@ -15,4 +15,7 @@ enum ErrorCode: string
     case TooManyPages = 'too_many_pages';
     case ConversionFailed = 'conversion_failed';
     case ServiceUnavailable = 'service_unavailable';
+
+    /** Document skipped because too little time was left in the run; not billed, retry in a later run. */
+    case TimeLimit = 'time_limit';
 }

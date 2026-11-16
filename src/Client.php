@@ -60,7 +60,13 @@ final class Client
     }
 
     /**
-     * Convert documents to Markdown and return one result per URL.
+     * Convert documents to Markdown and return one result per processed document.
+     *
+     * Rows come back in the order the Actor finished them, not necessarily the input order; match them by
+     * `ConvertedDocument::$url`. Fewer rows than URLs come back on the free plan (first 3 documents), with duplicate
+     * URLs (processed once), at the spending limit or after a shutdown. Use `Results::missingIndexes()`,
+     * `Results::unprocessed()` and `Results::isComplete()` to find documents without a row. A row with an error
+     * code, including `time_limit` (skipped for lack of time), counts as processed.
      *
      * @param  list<string>  $urls  Public http(s) links to PDF, DOCX, PPTX, XLSX, HTML or image files, 1 to 100,
      *                              up to 50 MB each.

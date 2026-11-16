@@ -91,7 +91,7 @@ See the [Actor page](https://apify.com/bite-sized-insights/document-to-markdown)
 
 ## How to Convert Documents to Markdown in PHP
 
-`Client::convert()` starts one Actor run for all URLs, waits for it to finish and returns one `ConvertedDocument` per URL, in order.
+`Client::convert()` starts one Actor run for all URLs, waits for it to finish and returns one `ConvertedDocument` per processed document, in the order the Actor finished them (not necessarily the input order; match rows by `url`). Fewer rows than URLs come back on the free plan (first 3 documents), with duplicate URLs, at the spending limit or after a shutdown; use `Results::missingIndexes()` and `Results::unprocessed()` to find the documents without a row, see [Documents without a result](#documents-without-a-result).
 
 ```php
 $documents = $client->convert(
@@ -118,7 +118,7 @@ $documents = $client->convert(
 
 | Field | Type | Description |
 |---|---|---|
-| `url` | `string` | The document URL that was processed. |
+| `url` | `string` | The document URL as the Actor normalized it (control characters and surrounding whitespace stripped, a scheme-less URL gets `https://`). |
 | `status` | `DocumentStatus` | `success`, `partial` or `failed`. |
 | `format` | `?string` | Detected type: pdf, docx, pptx, xlsx, html or image. |
 | `title` | `?string` | Document title, when one could be determined. |
@@ -137,6 +137,26 @@ Helpers: `isSuccessful()`, `isPartial()`, `isFailed()`, `getFormat()`, `getError
 
 </details>
 
+## Documents without a result
+
+`convert()` returns one row per processed document. Fewer rows come back on the free plan (first 3 documents), with duplicate URLs (processed once), at the spending limit or after a shutdown; documents that were not started then have no row. A row with an error code, including `time_limit` (document skipped because too little time was left in the run, not billed), is a processed row, not a missing one. Rows carry no index, so `Results` matches them by `url` after the Actor's normalization (control characters and surrounding whitespace stripped, a scheme-less URL gets `https://`, repeats dropped):
+
+```php
+use DocumentToMarkdown\Results;
+
+$documents = $client->convert($urls);
+
+Results::isComplete($documents, $urls); // false when rows are missing
+Results::missingIndexes($documents, $urls); // 1-based positions in the deduplicated list, e.g. [4, 5]
+Results::inputCount($urls); // number of documents after deduplication
+
+// Convert the documents that got no row in a second call (array keys of your input are preserved)
+$rest = Results::unprocessed($documents, $urls);
+$more = $client->convert(array_values($rest));
+```
+
+Documents are converted two at a time, so a large batch of big or scanned files can take long; if `Config::$timeout` is too short for it, raise it or split the URLs into several calls, and send the `time_limit` rows again.
+
 ## Store and Restore Results
 
 `ConvertedDocument`, `Page`, `Table` and `Chunk` implement `JsonSerializable` and have `toArray()`. The array uses the Actor's field names (`pages_converted`, `ocr_pages`, `total_pages`, `error_code`, ...), so `fromArray()` restores an equal object:
@@ -151,7 +171,7 @@ $restored = ConvertedDocument::fromArray(json_decode($json, true));  // same dat
 - `DocumentStatus`: `Success`, `Partial` (time budget ran out, pages so far are returned), `Failed`
 - `DocumentFormat`: `Pdf`, `Docx`, `Pptx`, `Xlsx`, `Html`, `Image`
 - `PageMethod`: `Fast`, `Layout`, `Ocr`, `Native` (informational, never affects the price)
-- `ErrorCode`: `BlockedUrl`, `DownloadFailed`, `TooLarge`, `UnsupportedFormat`, `InvalidDocument`, `TooManyPages`, `ConversionFailed`, `ServiceUnavailable`
+- `ErrorCode`: `BlockedUrl`, `DownloadFailed`, `TooLarge`, `UnsupportedFormat`, `InvalidDocument`, `TooManyPages`, `ConversionFailed`, `ServiceUnavailable`, `TimeLimit` (document skipped for lack of time in the run, not billed; convert it again in a later run with a larger `runTimeout`)
 
 `format`, `errorCode` and `Page::$method` stay strings next to their enum helpers, so a value this library does not know yet is never lost.
 
