@@ -488,3 +488,75 @@ it('accepts the boundary values of the Actor schema', function (): void {
 
     expect($history)->toHaveCount(2);
 });
+
+test('run timeout defaults to the client timeout and only goes on the run start', function () {
+    $history = [];
+    $client = makeClient([runResponse(), jsonResponse(200, [])], $history, new Config(timeout: 240, maxRetries: 0));
+
+    $client->convert(['https://example.com/a.pdf']);
+
+    parse_str($history[0]['request']->getUri()->getQuery(), $post);
+    expect($post)->toBe(['timeout' => '240'])
+        ->and($history[1]['request']->getUri()->getQuery())->not->toContain('timeout');
+});
+
+test('explicit Config runTimeout wins over the client timeout', function () {
+    $history = [];
+    $client = makeClient(
+        [runResponse(), jsonResponse(200, [])],
+        $history,
+        new Config(timeout: 240, maxRetries: 0, runTimeout: 90),
+    );
+
+    $client->convert(['https://example.com/a.pdf']);
+
+    expect($history[0]['request']->getUri()->getQuery())->toBe('timeout=90');
+});
+
+test('per-call runTimeout wins over Config', function () {
+    $history = [];
+    $client = makeClient(
+        [runResponse(), jsonResponse(200, [])],
+        $history,
+        new Config(timeout: 240, maxRetries: 0, runTimeout: 90),
+    );
+
+    $client->convert(['https://example.com/a.pdf'], runTimeout: 45);
+
+    expect($history[0]['request']->getUri()->getQuery())->toBe('timeout=45');
+});
+
+test('runTimeout 0 sends no timeout, in Config and per call', function () {
+    $history = [];
+    $client = makeClient(
+        [runResponse(), jsonResponse(200, []), runResponse(), jsonResponse(200, [])],
+        $history,
+        new Config(timeout: 240, maxRetries: 0, runTimeout: 0),
+    );
+
+    $client->convert(['https://example.com/a.pdf']);
+    $client->convert(['https://example.com/a.pdf'], runTimeout: 0);
+
+    expect($history[0]['request']->getUri()->getQuery())->toBe('')
+        ->and($history[2]['request']->getUri()->getQuery())->toBe('');
+});
+
+test('per-call runTimeout 0 opts out of the derived default', function () {
+    $history = [];
+    $client = makeClient([runResponse(), jsonResponse(200, [])], $history);
+
+    $client->convert(['https://example.com/a.pdf'], runTimeout: 0);
+
+    expect($history[0]['request']->getUri()->getQuery())->toBe('');
+});
+
+test('convert rejects a negative runTimeout before any request', function () {
+    $history = [];
+    $client = makeClient([], $history);
+
+    try {
+        $client->convert(['https://example.com/a.pdf'], runTimeout: -5);
+    } finally {
+        expect($history)->toBe([]);
+    }
+})->throws(InvalidArgumentException::class, 'runTimeout must be null, 0 or a positive');

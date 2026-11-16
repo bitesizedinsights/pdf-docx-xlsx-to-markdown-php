@@ -68,6 +68,8 @@ final class Client
      * @param  bool  $fastMode  Read plain PDF text pages directly (faster, same price).
      * @param  int  $chunkSize  Also split into RAG chunks of this many tokens; 0 = none, else 100 to 4000.
      * @param  int  $maxPagesPerDocument  Convert only the first N pages of each document, 1 to 200.
+     * @param  int|null  $runTimeout  Apify's time limit of this run in seconds; overrides `Config::$runTimeout`.
+     *                                Null = use the Config value, 0 = send none (the Actor's own default applies).
      * @return list<ConvertedDocument>
      *
      * @throws InvalidArgumentException when an argument is outside the Actor's input schema limits
@@ -81,8 +83,13 @@ final class Client
         bool $fastMode = true,
         int $chunkSize = 0,
         int $maxPagesPerDocument = 100,
+        ?int $runTimeout = null,
     ): array {
         $this->validateInput($urls, $chunkSize, $maxPagesPerDocument);
+
+        if ($runTimeout !== null && $runTimeout < 0) {
+            throw new InvalidArgumentException("runTimeout must be null, 0 or a positive number, got {$runTimeout}.");
+        }
 
         $input = [
             'urls' => $urls,
@@ -93,7 +100,7 @@ final class Client
             'maxPagesPerDocument' => $maxPagesPerDocument,
         ];
 
-        $run = $this->startRun($input);
+        $run = $this->startRun($input, $runTimeout);
         $run = $this->awaitRun($run);
 
         return $this->fetchDocuments($this->datasetId($run));
@@ -135,12 +142,20 @@ final class Client
 
     /**
      * @param  array<string, mixed>  $input
+     * @param  int|null  $runTimeout  Per-call override of the run's `timeout` query parameter (0 = send none).
      * @return array<mixed>
      */
-    private function startRun(array $input): array
+    private function startRun(array $input, ?int $runTimeout): array
     {
         $actor = str_replace('/', '~', $this->config->actorId);
-        $result = $this->request('POST', "/acts/{$actor}/runs", ['json' => $input]);
+        $options = ['json' => $input];
+        $limit = $runTimeout ?? $this->config->runTimeout ?? $this->config->timeout;
+
+        if ($limit > 0) {
+            $options['query'] = ['timeout' => $limit];
+        }
+
+        $result = $this->request('POST', "/acts/{$actor}/runs", $options);
 
         return $this->runData($result);
     }

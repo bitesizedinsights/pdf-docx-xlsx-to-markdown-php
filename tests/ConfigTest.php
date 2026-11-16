@@ -21,3 +21,11 @@ test('config accepts overrides', function () {
         ->and($config->timeout)->toBe(30)
         ->and($config->requestTimeout)->toBe(10);
 });
+
+test('config runTimeout defaults to null and rejects negative values', function () {
+    expect((new Config)->runTimeout)->toBeNull()
+        ->and((new Config(runTimeout: 0))->runTimeout)->toBe(0)
+        ->and((new Config(runTimeout: 120))->runTimeout)->toBe(120);
+
+    new Config(runTimeout: -1);
+})->throws(InvalidArgumentException::class, 'runTimeout must be null, 0 or a positive');

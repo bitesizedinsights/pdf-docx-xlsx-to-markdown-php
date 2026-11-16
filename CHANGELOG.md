@@ -4,8 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Behavior change: starting a run now sends Apify's run `timeout` (seconds) as a query parameter of the run-start request, by default the value of `Config::$timeout`, so a run can no longer outlive the time the client is willing to wait. Set `Config::$runTimeout = 0` (or pass `runTimeout: 0` per call) to send nothing and keep the Actor's own default limit.
+
 ### Added
 
+- `Config::$runTimeout` (`?int` seconds, default null = `Config::$timeout`, 0 = none, negative values throw `InvalidArgumentException`) and the optional last argument `runTimeout` of `Client::convert()` to override it per call. Applied only to the run-start request, never to polling, abort or dataset requests; separate from `Config::$requestTimeout`.
 - When `Config::$timeout` expires while waiting for a run, the client now aborts the run (best effort, request timeout at most 10 seconds, abort errors are swallowed) so it no longer keeps running and billing. The thrown `ApiException` says `and was aborted` only when the abort succeeded.
 - `Client::abort(string $runId)` to stop a run.
 - `ApiException::$runId`, set for run-related errors.

@@ -169,6 +169,16 @@ $client = (new Client(new Config(
 
 When `timeout` expires, the client asks Apify to abort the run (best effort, with a request timeout of at most 10 seconds) so it does not keep running and billing, then throws an `ApiException` saying `... and was aborted` with the run ID in `$e->runId`. If the abort request itself fails, the original message without `and was aborted` is thrown. FAILED, ABORTED and TIMED-OUT runs, rate limits and connection errors never trigger an abort. To stop a run yourself, call `$client->abort($runId)`, which returns the run data (status usually `ABORTING` or `ABORTED`).
 
+### Run timeout
+
+When a run is started, the client sends Apify's own time limit for the run (`timeout`, in seconds) with the run-start request only, never with polling, abort or dataset requests. By default it equals `Config::$timeout`, so the platform stops a run once the client has given up waiting. Override it with `Config::$runTimeout` or, for one call, with the last argument of `convert()`; the per-call value wins over `Config`. `0` sends nothing, so the Actor's own default limit applies; negative values throw an `InvalidArgumentException`. It is separate from `requestTimeout`, the timeout of a single HTTP request.
+
+```php
+$client = (new Client(new Config(timeout: 900, runTimeout: 600)))->setApifyKey($apiToken);
+$client->convert($urls, runTimeout: 300);  // this call only
+$client->convert($urls, runTimeout: 0);    // keep the Actor's default limit
+```
+
 `Config` also takes `actorId` (default `bite-sized-insights/document-to-markdown`) and `baseUrl`. The second `Client` argument accepts any Guzzle `ClientInterface`.
 
 ## Retries and Backoff
