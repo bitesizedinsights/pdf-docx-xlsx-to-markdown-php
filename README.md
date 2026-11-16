@@ -188,6 +188,7 @@ Failed requests are retried automatically, by default up to 3 times with exponen
 - **Rate limits (429):** retried after at least the `Retry-After` time (seconds or HTTP date; backoff if the header is missing). If the server asks for more than `retryMaxDelay`, a `RateLimitException` is thrown right away.
 - **Server errors (5xx) and connection failures:** retried for polling and reading results.
 - **Starting a run:** only retried after a 429 or a failed connection. After a 5xx or a timeout the run may already exist, and a repeat would be billed twice, so the error is thrown instead.
+- **Spending or usage limit (402):** never retried, a `SpendingLimitException` is thrown right away.
 - **Other errors (4xx):** never retried.
 
 ```php
@@ -200,6 +201,7 @@ $client = (new Client(new Config(maxRetries: 5, retryBaseDelay: 2.0, retryMaxDel
 - `InvalidArgumentException`: thrown before any request when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
 - `MissingApiKeyException` (extends `ApiException`): no key via `setApifyKey()` and neither `APIFY_API_TOKEN` nor `APIFY_TOKEN` is set.
 - `RateLimitException` (extends `ApiException`): HTTP 429, with `retryAfter` in seconds.
+- `SpendingLimitException` (extends `ApiException`): HTTP 402, the Apify account reached its monthly usage or spending limit (or the feature is not available to it). Thrown on any request (run start, polling, dataset, abort) and never retried. `getCode()` is 402, `$e->errorType` holds Apify's error `type` from the response body (for example `platform-feature-disabled`, `actor-is-not-rented`; `null` if the body cannot be parsed) and the message is the API's message (control characters stripped, capped at 500 characters). To fix it, raise the spending or monthly usage limit in the Apify Console. Catch it before `ApiException`: `catch (SpendingLimitException $e) { ... } catch (ApiException $e) { ... }`.
 - `ApiException`: failed requests, malformed responses, runs that end as `FAILED`, `ABORTED` or `TIMED-OUT`, runs that exceed `timeout` (aborted, see above), and dataset items that cannot be mapped (the message names the item index). `ApiException::$runId` holds the Apify run ID when a run is involved. When a run ends as `FAILED`, `ABORTED` or `TIMED-OUT`, the message reads `Actor run ended with status FAILED: <statusMessage>` and `$e->statusMessage` holds the Actor's own reason (control characters stripped, capped at 2000 characters; the message part is capped at 500). Without a non-empty string status message the message is just `Actor run ended with status FAILED` and `$e->statusMessage` is `null`; it is also set on timeout errors when the last polled run carried one.
 
 ```php

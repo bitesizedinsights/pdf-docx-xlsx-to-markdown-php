@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `SpendingLimitException` (extends `ApiException`, final): thrown for HTTP 402 (Apify monthly usage or spending limit reached) instead of a generic `ApiException`. Code 402, `$errorType` (`?string`, Apify's error `type`, null if the body is unparseable), message from the API (control characters stripped, capped at 500 characters). Never retried.
 - `ApiException::$statusMessage` (`?string`, last optional constructor argument): the run's own status message, capped at 2000 characters, set for failed runs and for timeout errors when known.
 - `Config::$runTimeout` (`?int` seconds, default null = `Config::$timeout`, 0 = none, negative values throw `InvalidArgumentException`) and the optional last argument `runTimeout` of `Client::convert()` to override it per call. Applied only to the run-start request, never to polling, abort or dataset requests; separate from `Config::$requestTimeout`.
 - When `Config::$timeout` expires while waiting for a run, the client now aborts the run (best effort, request timeout at most 10 seconds, abort errors are swallowed) so it no longer keeps running and billing. The thrown `ApiException` says `and was aborted` only when the abort succeeded.

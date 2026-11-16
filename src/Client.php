@@ -9,6 +9,7 @@ use DocumentToMarkdown\DTO\ConvertedDocument;
 use DocumentToMarkdown\Exception\ApiException;
 use DocumentToMarkdown\Exception\MissingApiKeyException;
 use DocumentToMarkdown\Exception\RateLimitException;
+use DocumentToMarkdown\Exception\SpendingLimitException;
 use GuzzleHttp\Client as HttpClient;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\BadResponseException;
@@ -75,6 +76,7 @@ final class Client
      * @throws InvalidArgumentException when an argument is outside the Actor's input schema limits
      * @throws ApiException
      * @throws RateLimitException
+     * @throws SpendingLimitException
      */
     public function convert(
         array $urls,
@@ -247,6 +249,7 @@ final class Client
      *
      * @throws ApiException
      * @throws RateLimitException
+     * @throws SpendingLimitException
      */
     public function abort(string $runId): array
     {
@@ -347,6 +350,7 @@ final class Client
      *
      * @throws ApiException
      * @throws RateLimitException
+     * @throws SpendingLimitException
      */
     private function request(string $method, string $path, array $options = [], ?int $timeout = null): array
     {
@@ -441,10 +445,35 @@ final class Client
             throw new RateLimitException('Rate limit exceeded', $this->parseRetryAfter($e) ?? 60);
         }
 
+        if ($response->getStatusCode() === 402) {
+            $this->throwSpendingLimit($e);
+        }
+
         throw new ApiException(
             "API request failed with status {$response->getStatusCode()}: ".$e->getMessage(),
             $response->getStatusCode(),
             $e,
+        );
+    }
+
+    private function throwSpendingLimit(BadResponseException $e): never
+    {
+        $error = null;
+
+        try {
+            $decoded = json_decode((string) $e->getResponse()->getBody(), true, 512, JSON_THROW_ON_ERROR);
+            $error = is_array($decoded) && is_array($decoded['error'] ?? null) ? $decoded['error'] : null;
+        } catch (JsonException) {
+        }
+
+        $type = is_string($error['type'] ?? null) ? mb_substr($this->cleanText($error['type']), 0, 100) : null;
+        $message = is_string($error['message'] ?? null) ? mb_substr($this->cleanText($error['message']), 0, 500) : '';
+
+        throw new SpendingLimitException(
+            $message === '' ? 'Apify spending or usage limit reached (HTTP 402)' : $message,
+            402,
+            $e,
+            errorType: $type === '' ? null : $type,
         );
     }
 }

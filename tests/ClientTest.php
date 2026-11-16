@@ -7,6 +7,7 @@ use DocumentToMarkdown\Config;
 use DocumentToMarkdown\Exception\ApiException;
 use DocumentToMarkdown\Exception\MissingApiKeyException;
 use DocumentToMarkdown\Exception\RateLimitException;
+use DocumentToMarkdown\Exception\SpendingLimitException;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
@@ -235,6 +236,78 @@ test('429 without Retry-After defaults to 60 seconds', function () {
     } catch (RateLimitException $e) {
         expect($e->retryAfter)->toBe(60);
     }
+});
+
+function spendingBody(): array
+{
+    return ['error' => ['type' => 'platform-feature-disabled', 'message' => "Monthly usage hard limit\x00 exceeded"]];
+}
+
+test('402 on run start maps to SpendingLimitException without retry', function () {
+    $history = [];
+    $client = makeClient([jsonResponse(402, spendingBody())], $history, new Config(maxRetries: 3));
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('Expected SpendingLimitException');
+    } catch (SpendingLimitException $e) {
+        expect($e)->toBeInstanceOf(ApiException::class)
+            ->and($e->getCode())->toBe(402)
+            ->and($e->errorType)->toBe('platform-feature-disabled')
+            ->and($e->getMessage())->toBe('Monthly usage hard limit exceeded')
+            ->and($history)->toHaveCount(1);
+    }
+});
+
+test('402 while polling maps to SpendingLimitException', function () {
+    $history = [];
+    $client = makeClient([
+        runResponse('RUNNING'),
+        jsonResponse(402, ['error' => ['type' => 'actor-is-not-rented', 'message' => 'Rent it']]),
+    ], $history, new Config(maxRetries: 3));
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('Expected SpendingLimitException');
+    } catch (SpendingLimitException $e) {
+        expect($e->getCode())->toBe(402)
+            ->and($e->errorType)->toBe('actor-is-not-rented')
+            ->and($history)->toHaveCount(2);
+    }
+});
+
+test('402 on dataset fetch maps to SpendingLimitException', function () {
+    $history = [];
+    $client = makeClient([runResponse(), jsonResponse(402, spendingBody())], $history, new Config(maxRetries: 3));
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('Expected SpendingLimitException');
+    } catch (SpendingLimitException $e) {
+        expect($e->getCode())->toBe(402)
+            ->and($e->errorType)->toBe('platform-feature-disabled')
+            ->and($history)->toHaveCount(2);
+    }
+});
+
+test('402 with an unparseable body has no errorType and a generic message', function () {
+    $client = makeClient([new Response(402, [], 'not json')]);
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('Expected SpendingLimitException');
+    } catch (SpendingLimitException $e) {
+        expect($e->errorType)->toBeNull()
+            ->and($e->getCode())->toBe(402)
+            ->and($e->getMessage())->toContain('limit reached');
+    }
+});
+
+test('402 message is capped at 500 characters', function () {
+    $client = makeClient([jsonResponse(402, ['error' => ['type' => 't', 'message' => str_repeat('x', 900)]])]);
+
+    expect(fn () => $client->convert(['https://example.com/a.pdf']))
+        ->toThrow(fn (SpendingLimitException $e) => expect(mb_strlen($e->getMessage()))->toBe(500));
 });
 
 test('500 maps to ApiException with the status code', function () {
