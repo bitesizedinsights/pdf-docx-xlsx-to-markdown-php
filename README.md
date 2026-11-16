@@ -200,7 +200,15 @@ $client = (new Client(new Config(maxRetries: 5, retryBaseDelay: 2.0, retryMaxDel
 - `InvalidArgumentException`: thrown before any request when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
 - `MissingApiKeyException` (extends `ApiException`): no key via `setApifyKey()` and neither `APIFY_API_TOKEN` nor `APIFY_TOKEN` is set.
 - `RateLimitException` (extends `ApiException`): HTTP 429, with `retryAfter` in seconds.
-- `ApiException`: failed requests, malformed responses, runs that end as `FAILED`, `ABORTED` or `TIMED-OUT`, runs that exceed `timeout` (aborted, see above), and dataset items that cannot be mapped (the message names the item index). `ApiException::$runId` holds the Apify run ID when a run is involved.
+- `ApiException`: failed requests, malformed responses, runs that end as `FAILED`, `ABORTED` or `TIMED-OUT`, runs that exceed `timeout` (aborted, see above), and dataset items that cannot be mapped (the message names the item index). `ApiException::$runId` holds the Apify run ID when a run is involved. When a run ends as `FAILED`, `ABORTED` or `TIMED-OUT`, the message reads `Actor run ended with status FAILED: <statusMessage>` and `$e->statusMessage` holds the Actor's own reason (control characters stripped, capped at 2000 characters; the message part is capped at 500). Without a non-empty string status message the message is just `Actor run ended with status FAILED` and `$e->statusMessage` is `null`; it is also set on timeout errors when the last polled run carried one.
+
+```php
+try {
+    $client->convert($urls);
+} catch (ApiException $e) {
+    error_log("run {$e->runId} failed: ".($e->statusMessage ?? $e->getMessage()));
+}
+```
 
 A single bad document does not throw: it comes back with `status` `failed`, an `errorCode` and an `error` message.
 

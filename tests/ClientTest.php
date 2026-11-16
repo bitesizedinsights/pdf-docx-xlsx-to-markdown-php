@@ -560,3 +560,45 @@ test('convert rejects a negative runTimeout before any request', function () {
         expect($history)->toBe([]);
     }
 })->throws(InvalidArgumentException::class, 'runTimeout must be null, 0 or a positive');
+
+function failedRun(mixed $statusMessage, string $status = 'FAILED'): Response
+{
+    return jsonResponse(201, ['data' => ['id' => 'run1', 'status' => $status, 'statusMessage' => $statusMessage]]);
+}
+
+test('failed run exposes the statusMessage in message and property', function () {
+    $client = makeClient([failedRun("Proxy\nblocked\x00 by site")]);
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('expected ApiException');
+    } catch (ApiException $e) {
+        expect($e->getMessage())->toBe('Actor run ended with status FAILED: Proxy blocked by site')
+            ->and($e->statusMessage)->toBe('Proxy blocked by site')
+            ->and($e->runId)->toBe('run1');
+    }
+});
+
+test('failed run without a usable statusMessage keeps the plain message', function (mixed $value) {
+    $client = makeClient([failedRun($value, 'TIMED-OUT')]);
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('expected ApiException');
+    } catch (ApiException $e) {
+        expect($e->getMessage())->toBe('Actor run ended with status TIMED-OUT')
+            ->and($e->statusMessage)->toBeNull();
+    }
+})->with(['missing' => [null], 'empty' => [''], 'blank' => ['  '], 'array' => [['x']], 'number' => [42]]);
+
+test('long statusMessage is capped in the message and in the property', function () {
+    $client = makeClient([failedRun(str_repeat('a', 3000), 'ABORTED')]);
+
+    try {
+        $client->convert(['https://example.com/a.pdf']);
+        $this->fail('expected ApiException');
+    } catch (ApiException $e) {
+        expect($e->getMessage())->toBe('Actor run ended with status ABORTED: '.str_repeat('a', 500))
+            ->and(strlen((string) $e->statusMessage))->toBe(2000);
+    }
+});

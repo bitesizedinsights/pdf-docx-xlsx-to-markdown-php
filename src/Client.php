@@ -177,10 +177,13 @@ final class Client
 
             if (is_string($status) && in_array($status, self::FAILED_STATUSES, true)) {
                 $failedId = $run['id'] ?? null;
+                $statusMessage = $this->statusMessage($run);
+                $detail = $statusMessage === null ? '' : ': '.mb_substr($this->cleanText($statusMessage), 0, 500);
 
                 throw new ApiException(
-                    "Actor run ended with status {$status}",
+                    "Actor run ended with status {$status}{$detail}",
                     runId: is_string($failedId) ? $failedId : null,
+                    statusMessage: $statusMessage,
                 );
             }
 
@@ -202,6 +205,7 @@ final class Client
                 throw new ApiException(
                     "Actor run did not finish within {$this->config->timeout} seconds{$suffix}",
                     runId: $runId,
+                    statusMessage: $this->statusMessage($run),
                 );
             }
 
@@ -210,6 +214,30 @@ final class Client
             ]);
             $run = $this->runData($result);
         }
+    }
+
+    /**
+     * The run's statusMessage as a control-character-free string capped at 2000 characters, or null when it is
+     * missing, not a string or empty.
+     *
+     * @param  array<mixed>  $run
+     */
+    private function statusMessage(array $run): ?string
+    {
+        $message = $run['statusMessage'] ?? null;
+
+        if (! is_string($message)) {
+            return null;
+        }
+
+        $message = trim(mb_substr($this->cleanText($message), 0, 2000));
+
+        return $message === '' ? null : $message;
+    }
+
+    private function cleanText(string $text): string
+    {
+        return (string) preg_replace('/[\\x00-\\x1F\\x7F\\s]+/u', ' ', $text);
     }
 
     /**
