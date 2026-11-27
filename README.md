@@ -188,7 +188,7 @@ $client = (new Client(new Config(
 )))->setApifyKey($apiToken);
 ```
 
-When `timeout` expires, the client asks Apify to abort the run (best effort, with a request timeout of at most 10 seconds) so it does not keep running and billing, then throws an `ApiException` saying `... and was aborted` with the run ID in `$e->runId`. If the abort request itself fails, the original message without `and was aborted` is thrown. FAILED, ABORTED and TIMED-OUT runs, rate limits and connection errors never trigger an abort. To stop a run yourself, call `$client->abort($runId)`, which returns the run data (status usually `ABORTING` or `ABORTED`).
+When `timeout` expires, the client asks Apify to abort the run (best effort, with a request timeout of at most 10 seconds) so it does not keep running and billing, then throws an `ApiException` saying `... and was aborted` with the run ID in `$e->runId`. If the abort request itself fails, the original message without `and was aborted` is thrown. FAILED, ABORTED and TIMED-OUT runs never trigger an abort, and rate limits and connection errors only when they use up `timeout` while polling (see Retries and Backoff). To stop a run yourself, call `$client->abort($runId)`, which returns the run data (status usually `ABORTING` or `ABORTED`).
 
 ### Run timeout
 
@@ -207,10 +207,12 @@ $client->convert($urls, runTimeout: 0);    // keep the Actor's default limit
 Failed requests are retried automatically, by default up to 3 times with exponential backoff (1 s, 2 s, 4 s, each with 50 to 100 percent jitter, at most 30 s):
 
 - **Rate limits (429):** retried after at least the `Retry-After` time (seconds or HTTP date; backoff if the header is missing). If the server asks for more than `retryMaxDelay`, a `RateLimitException` is thrown right away.
-- **Server errors (5xx) and connection failures:** retried for polling and reading results.
-- **Starting a run:** only retried after a 429 or a failed connection. After a 5xx or a timeout the run may already exist, and a repeat would be billed twice, so the error is thrown instead.
+- **Server errors (5xx) and connection failures:** retried for polling and reading results. A `Retry-After` on a 503 is honoured the same way (a longer one than `retryMaxDelay` throws an `ApiException` right away).
+- **Starting a run:** only retried after a 429, or after a connection failure that shows the request was never sent (DNS, connect or TLS error, and on Guzzle 8 a connect timeout). After a 5xx or any other timeout the run may already exist, and a repeat would be billed twice, so the error is thrown instead. Guzzle 7 reports a connect timeout like a read timeout (cURL error 28), so there neither is repeated.
 - **Spending or usage limit (402):** never retried, a `SpendingLimitException` is thrown right away.
-- **Other errors (4xx):** never retried.
+- **Other errors (4xx, including 408):** never retried.
+
+**Overall time limit:** `Config::$timeout` also bounds the retries. It covers the run start, the wait for the run and all retries: no retry is started whose wait would pass it, and the timeout of each request is cut to the time left plus 5 seconds. Reading the results of a successful run always gets at least 30 seconds, so a call can take somewhat longer than `timeout`. If polling fails because this time is used up (a skipped retry, or a request that outlived it), the client aborts the run (best effort) and the error of that last request is thrown.
 
 ```php
 $client = (new Client(new Config(maxRetries: 5, retryBaseDelay: 2.0, retryMaxDelay: 60.0)))->setApifyKey($apiToken);
