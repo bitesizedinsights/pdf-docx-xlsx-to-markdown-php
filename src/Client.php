@@ -684,7 +684,14 @@ final class Client
         $runId = $run instanceof Run ? $run->id : $run;
         $this->assertRunId($runId);
 
-        return $this->runData($this->request('POST', "/actor-runs/{$runId}/abort", runId: $runId), $runId);
+        $result = $this->request(
+            'POST',
+            "/actor-runs/{$runId}/abort",
+            deadline: microtime(true) + $this->config->timeout,
+            runId: $runId,
+        );
+
+        return $this->runData($result, $runId);
     }
 
     /** Best-effort abort with a short request timeout; true when Apify accepted it, never throws. */
