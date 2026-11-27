@@ -69,6 +69,35 @@ test('status helpers', function () {
         ->and(ConvertedDocument::fromArray(loadFixture('document_full'))->isSuccessful())->toBeTrue();
 });
 
+test('unknown status degrades to failed and keeps the raw value', function (string $raw) {
+    $doc = ConvertedDocument::fromArray([...loadFixture('document_full'), 'status' => $raw]);
+
+    expect($doc->status)->toBe(DocumentStatus::Failed)
+        ->and($doc->rawStatus)->toBe($raw)
+        ->and($doc->isFailed())->toBeTrue()
+        ->and($doc->isSuccessful())->toBeFalse()
+        ->and($doc->isPartial())->toBeFalse()
+        ->and($doc->errorCode)->toBeNull()
+        ->and($doc->error)->toBeNull()
+        ->and($doc->markdown)->toStartWith('# Quarterly Report')
+        ->and($doc->toArray()['status'])->toBe($raw)
+        ->and(ConvertedDocument::fromArray($doc->toArray()))->toEqual($doc);
+})->with(['skipped', 'SUCCESS', '']);
+
+test('raw status equals the enum value for known statuses', function (string $status) {
+    $doc = ConvertedDocument::fromArray([...loadFixture('document_full'), 'status' => $status]);
+
+    expect($doc->rawStatus)->toBe($status)
+        ->and($doc->status->value)->toBe($status);
+})->with(['success', 'partial', 'failed']);
+
+test('raw status defaults to the enum value in the constructor', function () {
+    $doc = new ConvertedDocument('https://example.com/a.pdf', DocumentStatus::Partial, 1, 0, false, [], [], []);
+
+    expect($doc->rawStatus)->toBe('partial')
+        ->and($doc->toArray()['status'])->toBe('partial');
+});
+
 test('format and error code helpers tolerate unknown values', function () {
     $doc = ConvertedDocument::fromArray([
         ...loadFixture('document_full'),
@@ -109,7 +138,9 @@ test('invalid data throws InvalidArgumentException', function (array $override, 
     expect(fn () => ConvertedDocument::fromArray([...loadFixture('document_full'), ...$override]))
         ->toThrow(InvalidArgumentException::class, $message);
 })->with([
-    'unknown status' => [['status' => 'weird'], "Unknown status 'weird'"],
+    'missing status' => [['status' => null], "Field 'status'"],
+    'status not a string' => [['status' => 1], "Field 'status'"],
+    'unknown status with other bad data' => [['status' => 'weird', 'url' => null], "Field 'url'"],
     'missing url' => [['url' => null], "Field 'url'"],
     'bad pages count' => [['pages_converted' => 'x'], "Field 'pages_converted'"],
     'pages not objects' => [['pages' => ['x']], "Field 'pages' must contain objects"],

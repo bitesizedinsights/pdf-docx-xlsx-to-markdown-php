@@ -119,7 +119,8 @@ $documents = $client->convert(
 | Field | Type | Description |
 |---|---|---|
 | `url` | `string` | The document URL as the Actor normalized it (control characters and surrounding whitespace stripped, a scheme-less URL gets `https://`). |
-| `status` | `DocumentStatus` | `success`, `partial` or `failed`. |
+| `status` | `DocumentStatus` | `success`, `partial` or `failed`. A status this library does not know maps to `failed`. |
+| `rawStatus` | `string` | The status string as the Actor sent it. |
 | `format` | `?string` | Detected type: pdf, docx, pptx, xlsx, html or image. |
 | `title` | `?string` | Document title, when one could be determined. |
 | `totalPages` | `?int` | Page count of the whole document. |
@@ -130,8 +131,8 @@ $documents = $client->convert(
 | `pages` | `list<Page>` | `page`, `text`, `ocr`, `method`. |
 | `tables` | `list<Table>` | `index`, `page`, `markdown`, `rows`. |
 | `chunks` | `list<Chunk>` | `index`, `text`, `pages`, `heading`, `tokens`. |
-| `errorCode` | `?string` | Reason when status is failed. |
-| `error` | `?string` | Human-readable reason when status is failed. |
+| `errorCode` | `?string` | Reason when status is failed (can be null for an unknown status). |
+| `error` | `?string` | Human-readable reason when status is failed (can be null for an unknown status). |
 
 Helpers: `isSuccessful()`, `isPartial()`, `isFailed()`, `getFormat()`, `getErrorCode()`, `getPageText(int $page)`, `getTableCount()`, `getChunkCount()`. `Table` has `getRowCount()` and `getColumnCount()`, `Page` has `getMethod()`.
 
@@ -173,7 +174,7 @@ $restored = ConvertedDocument::fromArray(json_decode($json, true));  // same dat
 - `PageMethod`: `Fast`, `Layout`, `Ocr`, `Native` (informational, never affects the price)
 - `ErrorCode`: `BlockedUrl`, `DownloadFailed`, `TooLarge`, `UnsupportedFormat`, `InvalidDocument`, `TooManyPages`, `ConversionFailed`, `ServiceUnavailable`, `TimeLimit` (document skipped for lack of time in the run, not billed; convert it again in a later run with a larger `runTimeout`)
 
-`format`, `errorCode` and `Page::$method` stay strings next to their enum helpers, so a value this library does not know yet is never lost.
+`format`, `errorCode` and `Page::$method` stay strings next to their enum helpers, and `rawStatus` holds the original status next to `status`, so a value this library does not know yet is never lost. A document with an unknown status is reported as `DocumentStatus::Failed` (never as successful or partial) with the other fields as sent, and `toArray()` returns the original string in `status`. To detect it, check `$document->rawStatus !== $document->status->value`.
 
 ## Client Configuration
 
@@ -232,7 +233,7 @@ try {
 }
 ```
 
-A single bad document does not throw: it comes back with `status` `failed`, an `errorCode` and an `error` message.
+A single bad document does not throw: it comes back with `status` `failed`, an `errorCode` and an `error` message. A document with a status unknown to this library does not throw either: it comes back as `failed` with the original string in `rawStatus`, and `errorCode` and `error` can be null.
 
 ## PHP Document Conversion Examples
 

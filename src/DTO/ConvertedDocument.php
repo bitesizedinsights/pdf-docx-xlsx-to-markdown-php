@@ -13,10 +13,14 @@ use JsonSerializable;
 
 final readonly class ConvertedDocument implements JsonSerializable
 {
+    /** The status string as the Actor sent it; differs from `$status->value` only for an unknown status. */
+    public string $rawStatus;
+
     /**
      * @param  list<Page>  $pages
      * @param  list<Table>  $tables
      * @param  list<Chunk>  $chunks
+     * @param  string|null  $rawStatus  Null = `$status->value`.
      */
     public function __construct(
         public string $url,
@@ -33,9 +37,14 @@ final readonly class ConvertedDocument implements JsonSerializable
         public ?string $markdown = null,
         public ?string $errorCode = null,
         public ?string $error = null,
-    ) {}
+        ?string $rawStatus = null,
+    ) {
+        $this->rawStatus = $rawStatus ?? $status->value;
+    }
 
     /**
+     * A status string unknown to this library maps to `DocumentStatus::Failed` and is kept in `$rawStatus`.
+     *
      * @param  array<mixed>  $data
      *
      * @throws InvalidArgumentException when a required field is missing or has the wrong type
@@ -43,12 +52,10 @@ final readonly class ConvertedDocument implements JsonSerializable
     public static function fromArray(array $data): self
     {
         $statusValue = Value::string($data, 'status');
-        $status = DocumentStatus::tryFrom($statusValue)
-            ?? throw new InvalidArgumentException("Unknown status '{$statusValue}'");
 
         return new self(
             url: Value::string($data, 'url'),
-            status: $status,
+            status: DocumentStatus::tryFrom($statusValue) ?? DocumentStatus::Failed,
             pagesConverted: Value::int($data, 'pages_converted'),
             ocrPages: Value::int($data, 'ocr_pages'),
             truncated: Value::bool($data, 'truncated'),
@@ -61,6 +68,7 @@ final readonly class ConvertedDocument implements JsonSerializable
             markdown: Value::nullableString($data, 'markdown'),
             errorCode: Value::nullableString($data, 'error_code'),
             error: Value::nullableString($data, 'error'),
+            rawStatus: $statusValue,
         );
     }
 
@@ -73,7 +81,7 @@ final readonly class ConvertedDocument implements JsonSerializable
     {
         return [
             'url' => $this->url,
-            'status' => $this->status->value,
+            'status' => $this->rawStatus,
             'format' => $this->format,
             'title' => $this->title,
             'total_pages' => $this->totalPages,

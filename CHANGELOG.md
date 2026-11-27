@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- A document with a status unknown to the library no longer makes `ConvertedDocument::fromArray()` throw and `Client::convert()` fail the whole batch. It maps to `DocumentStatus::Failed` (`errorCode` and `error` can be null), with the original string in the new `ConvertedDocument::$rawStatus` (optional last constructor argument), which `toArray()` returns as `status`. A missing or non-string status still throws.
+
 ### Changed
 
 - Failed, aborted and timed-out run errors now read `Actor run ended with status X: <statusMessage>` when the run has a non-empty string `statusMessage` (control characters stripped, capped at 500 characters); unchanged otherwise.

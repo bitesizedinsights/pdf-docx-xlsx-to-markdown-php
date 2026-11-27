@@ -345,11 +345,26 @@ test('non-object JSON maps to ApiException', function () {
 });
 
 test('invalid dataset item names its index', function () {
-    $broken = [...loadFixture('document_full'), 'status' => 'weird'];
+    $broken = [...loadFixture('document_full'), 'pages_converted' => 'x'];
     $client = makeClient([runResponse(), jsonResponse(200, [loadFixture('document_full'), $broken])]);
 
     expect(fn () => $client->convert(['https://example.com/a.pdf']))
         ->toThrow(ApiException::class, 'Invalid dataset item at index 1');
+});
+
+test('unknown document status does not fail the batch', function () {
+    $unknown = [...loadFixture('document_full'), 'status' => 'weird'];
+    $client = makeClient([
+        runResponse(),
+        jsonResponse(200, [loadFixture('document_full'), $unknown, loadFixture('document_minimal')]),
+    ]);
+
+    $documents = $client->convert(['https://example.com/a.pdf']);
+
+    expect($documents)->toHaveCount(3)
+        ->and($documents[0]->isSuccessful())->toBeTrue()
+        ->and($documents[1]->isFailed())->toBeTrue()
+        ->and($documents[1]->rawStatus)->toBe('weird');
 });
 
 test('non-object dataset item names its index', function () {
