@@ -8,9 +8,11 @@ use Closure;
 use DocumentToMarkdown\DTO\ConvertedDocument;
 use DocumentToMarkdown\DTO\Run;
 use DocumentToMarkdown\Exception\ApiException;
+use DocumentToMarkdown\Exception\BatchException;
 use DocumentToMarkdown\Exception\MissingApiKeyException;
 use DocumentToMarkdown\Exception\RateLimitException;
 use DocumentToMarkdown\Exception\SpendingLimitException;
+use DocumentToMarkdown\Support\Inputs;
 use GuzzleHttp\Client as HttpClient;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\BadResponseException;
@@ -23,6 +25,9 @@ use Throwable;
 
 final class Client
 {
+    /** Most URLs the Actor accepts in one run. */
+    private const MAX_URLS = 100;
+
     /** Apify run and dataset IDs are plain alphanumeric strings; nothing else goes into a URL path. */
     private const ID_PATTERN = '/\A[A-Za-z0-9]{1,64}\z/';
 
@@ -116,11 +121,99 @@ final class Client
             $runTimeout,
         );
 
-        $deadline = microtime(true) + $this->config->timeout;
-        $run = $this->startRun($input, $runTimeout, $deadline);
-        $run = $this->pollRun($run, $deadline);
+        return $this->execute($input, $runTimeout);
+    }
 
-        return $this->fetchDocuments($run, max($deadline, microtime(true) + self::RESULTS_WINDOW_SECONDS));
+    /**
+     * Like `convert()` for any number of URLs: they are split into batches of at most `$batchSize`, and each batch
+     * is a separate Actor run (billed on its own), run one after another.
+     *
+     * URLs are first deduplicated over the whole list, the way the Actor does it within a run (control characters
+     * and surrounding whitespace stripped, a scheme-less URL gets `https://`, empty values dropped, the first
+     * occurrence wins), so no document is converted twice. Results come back batch by batch, within a batch in the
+     * order the Actor finished them; match them by `ConvertedDocument::$url`. When nothing is left to convert, an
+     * empty list is returned without any request.
+     *
+     * When a batch returns fewer rows than it has URLs (free plan, spending limit, shutdown), no further batch is
+     * started, so a limit is not run into with more billed runs. Use `Results::unprocessed()` with the whole list to
+     * find what is left. Rows with an error code, including `time_limit`, count as rows.
+     *
+     * `Config::$timeout` and the run timeout apply to each batch, not to the whole call. A full batch of 100 can take
+     * longer than the default of 600 seconds: raise the timeout or lower `$batchSize`.
+     *
+     * All arguments are validated before the first run is started. For the other parameters see `convert()`.
+     *
+     * @param  array<int|string, string>  $urls  Any number of URLs.
+     * @param  int  $batchSize  URLs per run, 1 to 100.
+     * @return list<ConvertedDocument>
+     *
+     * @throws InvalidArgumentException when an argument is invalid; nothing was started
+     * @throws MissingApiKeyException
+     * @throws BatchException when a batch fails for any other reason; it holds the results of the earlier batches
+     */
+    public function convertMany(
+        array $urls,
+        bool $ocr = true,
+        bool $extractTables = true,
+        bool $fastMode = true,
+        int $chunkSize = 0,
+        int $maxPagesPerDocument = 100,
+        ?int $runTimeout = null,
+        int $batchSize = self::MAX_URLS,
+    ): array {
+        if ($batchSize < 1 || $batchSize > self::MAX_URLS) {
+            throw new InvalidArgumentException('batchSize must be 1 to '.self::MAX_URLS.", got {$batchSize}.");
+        }
+
+        $this->validateUrls($urls);
+        $this->validateOptions($chunkSize, $maxPagesPerDocument, $runTimeout);
+
+        // The original strings of the first occurrences, under their original keys.
+        $unique = array_intersect_key($urls, Inputs::unique($urls));
+        $batches = array_chunk($unique, $batchSize, true);
+        $results = [];
+
+        foreach ($batches as $number => $batch) {
+            $runId = null;
+
+            try {
+                $documents = $this->execute(
+                    $this->input(
+                        array_values($batch),
+                        $ocr,
+                        $extractTables,
+                        $fastMode,
+                        $chunkSize,
+                        $maxPagesPerDocument,
+                    ),
+                    $runTimeout,
+                    $runId,
+                );
+            } catch (Throwable $e) {
+                // Without a key nothing was sent; there is nothing to preserve.
+                if ($e instanceof MissingApiKeyException && $results === []) {
+                    throw $e;
+                }
+
+                $pending = [];
+
+                foreach (array_slice($batches, $number + 1) as $later) {
+                    $pending += $later;
+                }
+
+                $runId ??= $e instanceof ApiException ? $e->runId : null;
+
+                throw new BatchException($e, $results, $number + 1, count($batches), $batch, $pending, $runId);
+            }
+
+            array_push($results, ...$documents);
+
+            if (count($documents) < count($batch)) {
+                break;
+            }
+        }
+
+        return $results;
     }
 
     /**
@@ -193,12 +286,25 @@ final class Client
         int $maxPagesPerDocument,
         ?int $runTimeout,
     ): array {
-        $this->validateInput($urls, $chunkSize, $maxPagesPerDocument);
+        $this->validateCount($urls);
+        $this->validateUrls($urls);
+        $this->validateOptions($chunkSize, $maxPagesPerDocument, $runTimeout);
 
-        if ($runTimeout !== null && $runTimeout < 0) {
-            throw new InvalidArgumentException("runTimeout must be null, 0 or a positive number, got {$runTimeout}.");
-        }
+        return $this->input($urls, $ocr, $extractTables, $fastMode, $chunkSize, $maxPagesPerDocument);
+    }
 
+    /**
+     * @param  array<mixed>  $urls
+     * @return array<string, mixed>
+     */
+    private function input(
+        array $urls,
+        bool $ocr,
+        bool $extractTables,
+        bool $fastMode,
+        int $chunkSize,
+        int $maxPagesPerDocument,
+    ): array {
         return [
             'urls' => $urls,
             'ocr' => $ocr,
@@ -210,18 +316,46 @@ final class Client
     }
 
     /**
+     * Runs the Actor once and returns its rows.
+     *
+     * @param  array<string, mixed>  $input
+     * @param  string|null  $runId  Set to the run's ID as soon as it is started.
+     *
+     * @param-out string  $runId
+     *
+     * @return list<ConvertedDocument>
+     */
+    private function execute(array $input, ?int $runTimeout, ?string &$runId = null): array
+    {
+        $deadline = microtime(true) + $this->config->timeout;
+        $run = $this->startRun($input, $runTimeout, $deadline);
+        $runId = $run->id;
+        $run = $this->pollRun($run, $deadline);
+
+        return $this->fetchDocuments($run, max($deadline, microtime(true) + self::RESULTS_WINDOW_SECONDS));
+    }
+
+    /**
      * @param  array<mixed>  $urls
      *
      * @throws InvalidArgumentException
      */
-    private function validateInput(array $urls, int $chunkSize, int $maxPagesPerDocument): void
+    private function validateCount(array $urls): void
     {
         $count = count($urls);
 
-        if ($count < 1 || $count > 100) {
-            throw new InvalidArgumentException("urls must contain 1 to 100 links, got {$count}.");
+        if ($count < 1 || $count > self::MAX_URLS) {
+            throw new InvalidArgumentException('urls must contain 1 to '.self::MAX_URLS." links, got {$count}.");
         }
+    }
 
+    /**
+     * @param  array<mixed>  $urls
+     *
+     * @throws InvalidArgumentException
+     */
+    private function validateUrls(array $urls): void
+    {
         foreach ($urls as $index => $url) {
             if (! is_string($url)) {
                 throw new InvalidArgumentException("urls[{$index}] must be a string.");
@@ -231,7 +365,13 @@ final class Client
                 throw new InvalidArgumentException("urls[{$index}] must be at most 2048 characters.");
             }
         }
+    }
 
+    /**
+     * @throws InvalidArgumentException
+     */
+    private function validateOptions(int $chunkSize, int $maxPagesPerDocument, ?int $runTimeout): void
+    {
         if ($chunkSize !== 0 && ($chunkSize < 100 || $chunkSize > 4000)) {
             throw new InvalidArgumentException("chunkSize must be 0 (no chunks) or 100 to 4000, got {$chunkSize}.");
         }
@@ -240,6 +380,10 @@ final class Client
             throw new InvalidArgumentException(
                 "maxPagesPerDocument must be 1 to 200, got {$maxPagesPerDocument}.",
             );
+        }
+
+        if ($runTimeout !== null && $runTimeout < 0) {
+            throw new InvalidArgumentException("runTimeout must be null, 0 or a positive number, got {$runTimeout}.");
         }
     }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DocumentToMarkdown;
 
 use DocumentToMarkdown\DTO\ConvertedDocument;
+use DocumentToMarkdown\Support\Inputs;
 
 /**
  * Helpers to find documents that got no result row in the list returned by `Client::convert()`.
@@ -25,7 +26,7 @@ final class Results
      */
     public static function inputCount(array $urls): int
     {
-        return count(self::normalizeAll($urls));
+        return count(Inputs::unique($urls));
     }
 
     /**
@@ -41,7 +42,7 @@ final class Results
         $missing = [];
         $position = 0;
 
-        foreach (self::normalizeAll($urls) as $value) {
+        foreach (Inputs::unique($urls) as $value) {
             $position++;
 
             if (! isset($done[$value])) {
@@ -77,7 +78,7 @@ final class Results
         $done = self::processed($results);
         $pending = [];
 
-        foreach (self::normalizeAll($urls) as $key => $value) {
+        foreach (Inputs::unique($urls) as $key => $value) {
             if (! isset($done[$value])) {
                 $pending[$key] = $urls[$key];
             }
@@ -95,47 +96,9 @@ final class Results
         $done = [];
 
         foreach ($results as $document) {
-            $done[self::normalize($document->url)] = true;
+            $done[Inputs::normalize($document->url)] = true;
         }
 
         return $done;
-    }
-
-    /**
-     * Normalized values keyed by the original key; empty and repeated values are dropped (first occurrence wins).
-     *
-     * @param  array<int, string>  $urls
-     * @return array<int, string>
-     */
-    private static function normalizeAll(array $urls): array
-    {
-        $result = [];
-        $seen = [];
-
-        foreach ($urls as $key => $raw) {
-            $value = self::normalize($raw);
-
-            if ($value === '' || isset($seen[$value])) {
-                continue;
-            }
-
-            $seen[$value] = true;
-            $result[$key] = $value;
-        }
-
-        return $result;
-    }
-
-    private static function normalize(string $raw): string
-    {
-        $pattern = '/[\x00-\x1f\x7f]|[\x{80}-\x{9f}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{2069}\x{feff}]/u';
-        $value = preg_replace($pattern, '', $raw);
-        $value = trim($value ?? $raw);
-
-        if ($value !== '' && preg_match('#^https?://#i', $value) !== 1) {
-            $value = 'https://'.$value;
-        }
-
-        return $value;
     }
 }
