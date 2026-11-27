@@ -158,6 +158,41 @@ $more = $client->convert(array_values($rest));
 
 Documents are converted two at a time, so a large batch of big or scanned files can take long; if `Config::$timeout` is too short for it, raise it or split the URLs into several calls, and send the `time_limit` rows again.
 
+## Save Markdown to Files in PHP
+
+`convert()` returns the Markdown as a string in `$document->markdown` (null on failure). To save each converted document as a `.md` file, skip failed documents and don't put URL text into a path unfiltered:
+
+```php
+$directory = __DIR__.'/markdown';
+is_dir($directory) || mkdir($directory, 0o755, true);
+
+foreach ($client->convert($urls) as $document) {
+    if ($document->isFailed() || $document->markdown === null) {
+        echo "{$document->url}: not saved ({$document->errorCode}) {$document->error}\n";
+
+        continue;
+    }
+
+    // The name is a hash of the URL, so no part of the URL can change the target directory
+    $path = $directory.'/'.hash('sha256', $document->url).'.md';
+    $handle = is_link($path) ? false : @fopen($path, 'x'); // "x" fails when the file exists: nothing is overwritten
+
+    if ($handle === false) {
+        echo "{$document->url}: not saved, {$path} exists or cannot be created\n";
+
+        continue;
+    }
+
+    $written = fwrite($handle, $document->markdown);
+
+    if (! fclose($handle) || $written !== strlen($document->markdown)) {
+        echo "{$document->url}: writing {$path} failed\n";
+    }
+}
+```
+
+A `partial` result is saved too; check `$document->isPartial()` and `$document->truncated` if you only want whole documents. [`07-save-to-file.php`](examples/07-save-to-file.php) uses readable file names and gives a taken name a number instead of skipping the document, whose conversion is already billed.
+
 ## Store and Restore Results
 
 `ConvertedDocument`, `Page`, `Table` and `Chunk` implement `JsonSerializable` and have `toArray()`. The array uses the Actor's field names (`pages_converted`, `ocr_pages`, `total_pages`, `error_code`, ...), so `fromArray()` restores an equal object:
@@ -237,6 +272,31 @@ try {
 
 A single bad document does not throw: it comes back with `status` `failed`, an `errorCode` and an `error` message. A document with a status unknown to this library does not throw either: it comes back as `failed` with the original string in `rawStatus`, and `errorCode` and `error` can be null.
 
+### Failed documents: `too_many_pages` and `service_unavailable`
+
+Both arrive as a failed row, not as an exception: `isFailed()` is true, `errorCode` holds the code (`getErrorCode()` returns `ErrorCode::TooManyPages` or `ErrorCode::ServiceUnavailable`), `error` the reason and `markdown` is null. Neither is charged a page price; the platform fee per result row and the run start fee still apply (see [Pricing](#pricing-cost-per-converted-page)). The client's automatic retries cover its requests to the Apify API only and never resend a failed document.
+
+| Error code | When | Send it again? |
+|---|---|---|
+| `too_many_pages` | A PDF, PowerPoint or Excel file has more than 2000 pages, slides or sheets, or a multi-page image (TIFF) has more than 200 frames. A lower `maxPagesPerDocument` does not help: the whole file's count is checked. | Not unchanged. Split the file and convert the parts. |
+| `service_unavailable` | No usable conversion result was received for this document: the request failed, timed out, was rejected or could not be processed in time. `error` has the reason. | Yes, in a later `convert()` call (a new run). If it keeps failing, check `error`. |
+
+A failed row counts as processed, so `Results::unprocessed()` does not return it. To send the `service_unavailable` documents again:
+
+```php
+use DocumentToMarkdown\ErrorCode;
+
+$again = [];
+
+foreach ($documents as $document) {
+    if ($document->getErrorCode() === ErrorCode::ServiceUnavailable) {
+        $again[] = $document->url;
+    }
+}
+
+$retried = $again === [] ? [] : $client->convert($again); // pass the same options as in the first call
+```
+
 ## PHP Document Conversion Examples
 
 Runnable scripts in [`examples/`](examples):
@@ -247,6 +307,7 @@ Runnable scripts in [`examples/`](examples):
 - [`04-rag-chunks.php`](examples/04-rag-chunks.php): chunks with source pages and headings for a vector database
 - [`05-scans-and-ocr.php`](examples/05-scans-and-ocr.php): scanned documents versus digital files
 - [`06-error-handling.php`](examples/06-error-handling.php): rate limits, API errors and failed documents
+- [`07-save-to-file.php`](examples/07-save-to-file.php): save each document as a Markdown file, without overwriting files (target directory as optional argument, default `./markdown`)
 
 ## FAQ
 

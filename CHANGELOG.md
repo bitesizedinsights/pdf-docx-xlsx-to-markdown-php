@@ -20,6 +20,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Docs: saving results to files (README and `examples/07-save-to-file.php`) and when the `too_many_pages` and `service_unavailable` error codes occur.
 - Run handles: `Client::start()` (the arguments of `convert()`) starts a run and returns a `Run` at once, `Client::getRun()` looks a run up once. New `Run` DTO and `RunStatus` enum. `getRun()` rejects malformed run IDs with `InvalidArgumentException` before any request and runs of another actor with `ApiException`.
 - `RateLimitException` takes an optional third constructor argument `$runId`; errors of requests that belong to a known run (polling, results) now carry `ApiException::$runId`.
 - `ErrorCode::TimeLimit` (`time_limit`): a document the Actor skipped because too little time was left in the run (not billed); `getErrorCode()` now returns it instead of null.
