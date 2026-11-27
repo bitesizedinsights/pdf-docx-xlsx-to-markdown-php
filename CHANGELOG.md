@@ -21,6 +21,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Retry hook: an optional fourth `Client` constructor argument `$onRetry` receives a `DTO\RetryEvent` (method, path with masked IDs, retry number, delay, HTTP status or cURL error, `message()`; no token or query) before the wait of each retry, for logging. What it throws is ignored. The retry rules now live in one internal class, `Support\Retrier`.
 - Docs: saving results to files (README and `examples/07-save-to-file.php`) and when the `too_many_pages` and `service_unavailable` error codes occur.
 - Run handles: `Client::start()` (the arguments of `convert()`) starts a run and returns a `Run` at once, `Client::getRun()` looks a run up once. New `Run` DTO and `RunStatus` enum. `getRun()` rejects malformed run IDs with `InvalidArgumentException` before any request and runs of another actor with `ApiException`.
 - `Client::wait()` (polls until the run succeeded, never aborts) and `Client::results()` (documents of a succeeded run; `ApiException` for any other status). Both take a `Run` or a run ID; an ID is validated and checked like in `getRun()`. `convert()` behaves as before on the same code paths.

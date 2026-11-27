@@ -254,6 +254,14 @@ $client = (new Client(new Config(maxRetries: 5, retryBaseDelay: 2.0, retryMaxDel
 // new Config(maxRetries: 0) turns retrying off
 ```
 
+**Long `Retry-After`:** a wait above `retryMaxDelay` is neither waited out nor shortened to it. Retrying earlier than the server asks would most likely be rejected again and use up the retries, so the error is thrown at once: wait as long as you need before calling again, or raise `retryMaxDelay`.
+
+**Logging retries:** pass a callback as the fourth `Client` argument. It gets a `RetryEvent` (`DocumentToMarkdown\DTO\RetryEvent`) before the wait of each retry, with `method`, `path`, `retry` (from 1), `maxRetries`, `delay` (seconds), `status` (HTTP status or null), `curlError` (cURL error number or null) and `message()`. It is safe to log: it holds no token, query or body, and IDs in the path are masked. Anything the callback throws is ignored.
+
+```php
+$client = new Client(onRetry: static fn (\DocumentToMarkdown\DTO\RetryEvent $event) => error_log($event->message()));
+```
+
 ## Error Handling for Document Conversion in PHP
 
 - `InvalidArgumentException`: thrown before any request when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
