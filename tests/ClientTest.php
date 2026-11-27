@@ -177,11 +177,11 @@ test('abort() posts to the abort endpoint and returns the run data', function ()
     $history = [];
     $client = makeClient([runResponse('ABORTING')], $history);
 
-    $run = $client->abort('run/1');
+    $run = $client->abort('run1');
 
     expect($run['status'])->toBe('ABORTING')
         ->and($history[0]['request']->getMethod())->toBe('POST')
-        ->and($history[0]['request']->getUri()->getPath())->toEndWith('/actor-runs/run%2F1/abort');
+        ->and($history[0]['request']->getUri()->getPath())->toEndWith('/actor-runs/run1/abort');
 });
 
 test('throws on failed run status', function (string $status) {

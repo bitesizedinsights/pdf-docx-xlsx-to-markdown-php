@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - Docs: saving results to files (README and `examples/07-save-to-file.php`) and when the `too_many_pages` and `service_unavailable` error codes occur.
 - Run handles: `Client::start()` (the arguments of `convert()`) starts a run and returns a `Run` at once, `Client::getRun()` looks a run up once. New `Run` DTO and `RunStatus` enum. `getRun()` rejects malformed run IDs with `InvalidArgumentException` before any request and runs of another actor with `ApiException`.
+- `Client::wait()` (polls until the run succeeded, never aborts) and `Client::results()` (documents of a succeeded run; `ApiException` for any other status). Both take a `Run` or a run ID; an ID is validated and checked like in `getRun()`. `convert()` behaves as before on the same code paths.
 - `RateLimitException` takes an optional third constructor argument `$runId`; errors of requests that belong to a known run (polling, results) now carry `ApiException::$runId`.
 - `ErrorCode::TimeLimit` (`time_limit`): a document the Actor skipped because too little time was left in the run (not billed); `getErrorCode()` now returns it instead of null.
 - `Results` helpers for documents without a result row: `inputCount()`, `missingIndexes()`, `isComplete()` and `unprocessed()`, matching rows by normalized `url`. `convert()` returns one row per processed document, in the Actor's finishing order, with fewer rows on the free plan (first 3), with duplicate URLs, at the spending limit or after a shutdown. A row with an error code, including `time_limit`, counts as processed. Docblock, README and llm.txt no longer say "one result per URL, in order".
@@ -29,7 +30,7 @@ All notable changes to this project are documented in this file. The format is b
 - `ApiException::$statusMessage` (`?string`, last optional constructor argument): the run's own status message, capped at 2000 characters, set for failed runs and for timeout errors when known.
 - `Config::$runTimeout` (`?int` seconds, default null = `Config::$timeout`, 0 = none, negative values throw `InvalidArgumentException`) and the optional last argument `runTimeout` of `Client::convert()` to override it per call. Applied only to the run-start request, never to polling, abort or dataset requests; separate from `Config::$requestTimeout`.
 - When `Config::$timeout` expires while waiting for a run, the client now aborts the run (best effort, request timeout at most 10 seconds, abort errors are swallowed) so it no longer keeps running and billing. The thrown `ApiException` says `and was aborted` only when the abort succeeded.
-- `Client::abort(string $runId)` to stop a run.
+- `Client::abort(Run|string $run)` to stop a run. A malformed run ID throws `InvalidArgumentException` before any request.
 - `ApiException::$runId`, set for run-related errors.
 
 ## [0.2.0] - 2026-11-15

@@ -218,7 +218,7 @@ final class Client
 
     /**
      * Start a conversion run and return at once; the run keeps going on Apify. Takes the arguments of `convert()`.
-     * Keep `$run->id` to look the run up later, in this or another process.
+     * Keep `$run->id`, then collect the documents with `wait()` and `results()`, in this or a later process.
      *
      * Every call starts a new, separately billed run. The start is repeated only after a 429 or when the request
      * provably never left. After any other error the run may exist: check the Apify Console before calling again.
@@ -269,6 +269,77 @@ final class Client
     public function getRun(string $runId): Run
     {
         return $this->lookUpRun($runId, microtime(true) + $this->config->timeout);
+    }
+
+    /**
+     * Wait until the run has finished successfully. Accepts the run from `start()` or just its ID.
+     *
+     * Unlike `convert()`, this never aborts: when the time is up the run keeps running (and billing), so call
+     * `wait()` again later or stop it with `abort()`. It never starts a run.
+     *
+     * An ID is checked like in `getRun()`. A `Run` is taken as it is: when it has already succeeded it is returned
+     * without any request.
+     *
+     * @param  int|null  $timeout  Seconds to wait at most; defaults to `Config::$timeout`.
+     *
+     * @throws InvalidArgumentException when the run ID is not well-formed (no request is sent)
+     * @throws ApiException when the run ends as FAILED, ABORTED or TIMED-OUT or does not finish in time, plus the
+     *                      cases of `getRun()`
+     * @throws RateLimitException
+     * @throws SpendingLimitException
+     */
+    public function wait(Run|string $run, ?int $timeout = null): Run
+    {
+        $limit = $timeout ?? $this->config->timeout;
+        $deadline = microtime(true) + $limit;
+
+        return $this->pollRun($this->resolveRun($run, $deadline), $deadline, $limit, abortOnExpiry: false);
+    }
+
+    /**
+     * Read the documents of a successful run, with the same rows and order as `convert()`. Accepts the run or just
+     * its ID. It neither waits nor starts a run, and reading again is not billed as a conversion.
+     *
+     * A `Run` is taken as it is, so one that was not finished when it was read has to go through `wait()` first.
+     *
+     * @return list<ConvertedDocument>
+     *
+     * @throws InvalidArgumentException when the run ID is not well-formed (no request is sent)
+     * @throws ApiException when the run has not succeeded (unfinished, FAILED, ABORTED or TIMED-OUT) or its dataset
+     *                      cannot be read or mapped, plus the cases of `getRun()`
+     * @throws RateLimitException
+     * @throws SpendingLimitException
+     */
+    public function results(Run|string $run): array
+    {
+        $deadline = microtime(true) + max($this->config->timeout, self::RESULTS_WINDOW_SECONDS);
+        $run = $this->resolveRun($run, $deadline);
+
+        if (! $run->isSuccessful()) {
+            $hint = $run->isFinished() ? '' : ', call wait() first';
+
+            throw new ApiException(
+                "Run {$run->id} has status {$run->status->value}; results are only read after SUCCEEDED{$hint}",
+                runId: $run->id,
+                statusMessage: $this->statusMessage($run),
+            );
+        }
+
+        return $this->fetchDocuments($run, $deadline);
+    }
+
+    /**
+     * An ID is looked up (and its owner checked); a given `Run` only has its ID checked, as it goes into URLs.
+     */
+    private function resolveRun(Run|string $run, float $deadline): Run
+    {
+        if (is_string($run)) {
+            return $this->lookUpRun($run, $deadline);
+        }
+
+        $this->assertRunId($run->id);
+
+        return $run;
     }
 
     /**
@@ -330,7 +401,7 @@ final class Client
         $deadline = microtime(true) + $this->config->timeout;
         $run = $this->startRun($input, $runTimeout, $deadline);
         $runId = $run->id;
-        $run = $this->pollRun($run, $deadline);
+        $run = $this->pollRun($run, $deadline, $this->config->timeout, abortOnExpiry: true);
 
         return $this->fetchDocuments($run, max($deadline, microtime(true) + self::RESULTS_WINDOW_SECONDS));
     }
@@ -411,14 +482,17 @@ final class Client
     }
 
     /**
-     * Polls until the run has succeeded. When the deadline expires or ends the polling, the run is aborted (best
-     * effort).
+     * Polls until the run has succeeded.
+     *
+     * @param  int  $limit  Seconds named in the message when the deadline expires.
+     * @param  bool  $abortOnExpiry  Abort the run (best effort) when the deadline expires or ends the polling; only
+     *                               `convert()` and `convertMany()` do this, a caller of `wait()` may wait again later.
      *
      * @throws ApiException
      * @throws RateLimitException
      * @throws SpendingLimitException
      */
-    private function pollRun(Run $run, float $deadline): Run
+    private function pollRun(Run $run, float $deadline, int $limit, bool $abortOnExpiry): Run
     {
         while (true) {
             if ($run->isSuccessful()) {
@@ -439,10 +513,10 @@ final class Client
             $remaining = (int) ceil($deadline - microtime(true));
 
             if ($remaining <= 0) {
-                $suffix = $this->tryAbort($run->id) ? ' and was aborted' : '';
+                $suffix = $abortOnExpiry && $this->tryAbort($run->id) ? ' and was aborted' : '';
 
                 throw new ApiException(
-                    "Actor run did not finish within {$this->config->timeout} seconds{$suffix}",
+                    "Actor run did not finish within {$limit} seconds{$suffix}",
                     runId: $run->id,
                     statusMessage: $this->statusMessage($run),
                 );
@@ -453,8 +527,8 @@ final class Client
             try {
                 $run = $this->fetchRun($run->id, $deadline, min(self::MAX_WAIT_SECONDS, $remaining), $retrySkipped);
             } catch (ApiException $e) {
-                // The deadline ends the wait here, so the run must not keep running and billing.
-                if ($retrySkipped || microtime(true) >= $deadline) {
+                // The deadline ends the wait here; a blocking conversion must not leave the run running and billing.
+                if ($abortOnExpiry && ($retrySkipped || microtime(true) >= $deadline)) {
                     $this->tryAbort($run->id);
                 }
 
@@ -472,14 +546,16 @@ final class Client
         ?int $waitForFinish = null,
         bool &$retrySkipped = false,
     ): Run {
-        return $this->parseRun($this->request(
+        $result = $this->request(
             'GET',
             "/actor-runs/{$runId}",
             $waitForFinish === null ? [] : ['query' => ['waitForFinish' => $waitForFinish]],
             deadline: $deadline,
             retrySkipped: $retrySkipped,
             runId: $runId,
-        ));
+        );
+
+        return $this->parseRun($result, $runId);
     }
 
     /** A run by an ID from outside: validated before it goes into a URL, and checked to be the configured actor's. */
@@ -546,14 +622,15 @@ final class Client
 
     /**
      * @param  array<mixed>  $result
+     * @param  string|null  $requestedId  The run that was asked for; null for a run start.
      */
-    private function parseRun(array $result): Run
+    private function parseRun(array $result, ?string $requestedId = null): Run
     {
-        $data = $this->runData($result);
+        $data = $this->runData($result, $requestedId);
         $id = $data['id'] ?? null;
 
         if (! is_string($id) || preg_match(self::ID_PATTERN, $id) !== 1) {
-            throw new ApiException('Invalid API response: missing run ID');
+            throw new ApiException('Invalid API response: missing run ID', runId: $requestedId);
         }
 
         $status = $data['status'] ?? null;
@@ -592,15 +669,22 @@ final class Client
     /**
      * Ask Apify to stop a run. Returns the run data in its new state, usually ABORTING or ABORTED.
      *
+     * Accepts the run or its ID. The owner of the run is not checked: stopping needs no extra request that could
+     * fail first and leave the run billing.
+     *
      * @return array<mixed>
      *
+     * @throws InvalidArgumentException when the run ID is not well-formed (no request is sent)
      * @throws ApiException
      * @throws RateLimitException
      * @throws SpendingLimitException
      */
-    public function abort(string $runId): array
+    public function abort(Run|string $run): array
     {
-        return $this->runData($this->request('POST', '/actor-runs/'.rawurlencode($runId).'/abort'));
+        $runId = $run instanceof Run ? $run->id : $run;
+        $this->assertRunId($runId);
+
+        return $this->runData($this->request('POST', "/actor-runs/{$runId}/abort", runId: $runId), $runId);
     }
 
     /** Best-effort abort with a short request timeout; true when Apify accepted it, never throws. */
@@ -609,7 +693,7 @@ final class Client
         try {
             $this->request(
                 'POST',
-                '/actor-runs/'.rawurlencode($runId).'/abort',
+                "/actor-runs/{$runId}/abort",
                 [],
                 min(10, $this->config->requestTimeout),
                 0,
@@ -671,12 +755,12 @@ final class Client
      * @param  array<mixed>  $result
      * @return array<mixed>
      */
-    private function runData(array $result): array
+    private function runData(array $result, ?string $runId): array
     {
         $data = $result['data'] ?? null;
 
         if (! is_array($data)) {
-            throw new ApiException('Invalid API response: missing run data');
+            throw new ApiException('Invalid API response: missing run data', runId: $runId);
         }
 
         return $data;
