@@ -43,6 +43,24 @@ function runResponse(string $status = 'SUCCEEDED', string $id = 'run1', ?string 
 }
 
 /**
+ * A run as Apify returns it, with extra or overriding fields.
+ *
+ * @param  array<string, mixed>  $fields
+ */
+function apifyRun(string $status = 'SUCCEEDED', array $fields = []): Response
+{
+    return jsonResponse(200, ['data' => array_merge(
+        ['id' => 'run1', 'actId' => 'actor1', 'status' => $status, 'defaultDatasetId' => 'ds1'],
+        $fields,
+    )]);
+}
+
+function actorResponse(string $id = 'actor1'): Response
+{
+    return jsonResponse(200, ['data' => ['id' => $id, 'name' => 'document-to-markdown']]);
+}
+
+/**
  * @param  list<Response|Throwable>  $responses
  * @param  array<int, array<string, mixed>>  $history
  */

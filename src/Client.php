@@ -6,6 +6,7 @@ namespace DocumentToMarkdown;
 
 use Closure;
 use DocumentToMarkdown\DTO\ConvertedDocument;
+use DocumentToMarkdown\DTO\Run;
 use DocumentToMarkdown\Exception\ApiException;
 use DocumentToMarkdown\Exception\MissingApiKeyException;
 use DocumentToMarkdown\Exception\RateLimitException;
@@ -22,9 +23,8 @@ use Throwable;
 
 final class Client
 {
-    private const FAILED_STATUSES = ['FAILED', 'ABORTED', 'TIMED-OUT'];
-
-    private const RUNNING_STATUSES = ['READY', 'RUNNING'];
+    /** Apify run and dataset IDs are plain alphanumeric strings; nothing else goes into a URL path. */
+    private const ID_PATTERN = '/\A[A-Za-z0-9]{1,64}\z/';
 
     /** Seconds a request may run past the deadline, so a long poll of the remaining time can still answer. */
     private const DEADLINE_GRACE_SECONDS = 5;
@@ -43,6 +43,9 @@ final class Client
     private readonly ClientInterface $http;
 
     private ?string $apiKey = null;
+
+    /** Apify's ID of the configured actor, looked up once when a run's owner has to be checked. */
+    private ?string $actorApiId = null;
 
     /** @var Closure(float): void */
     private readonly Closure $sleeper;
@@ -103,13 +106,100 @@ final class Client
         int $maxPagesPerDocument = 100,
         ?int $runTimeout = null,
     ): array {
+        $input = $this->buildInput(
+            $urls,
+            $ocr,
+            $extractTables,
+            $fastMode,
+            $chunkSize,
+            $maxPagesPerDocument,
+            $runTimeout,
+        );
+
+        $deadline = microtime(true) + $this->config->timeout;
+        $run = $this->startRun($input, $runTimeout, $deadline);
+        $run = $this->pollRun($run, $deadline);
+
+        return $this->fetchDocuments($run, max($deadline, microtime(true) + self::RESULTS_WINDOW_SECONDS));
+    }
+
+    /**
+     * Start a conversion run and return at once; the run keeps going on Apify. Takes the arguments of `convert()`.
+     * Keep `$run->id` to look the run up later, in this or another process.
+     *
+     * Every call starts a new, separately billed run. The start is repeated only after a 429 or when the request
+     * provably never left. After any other error the run may exist: check the Apify Console before calling again.
+     *
+     * The run's own time limit defaults to `Config::$timeout`, as for `convert()`.
+     *
+     * @param  list<string>  $urls  See `convert()`.
+     * @param  int|null  $runTimeout  See `convert()`.
+     *
+     * @throws InvalidArgumentException when an argument is outside the Actor's input schema limits
+     * @throws ApiException
+     * @throws RateLimitException
+     * @throws SpendingLimitException
+     */
+    public function start(
+        array $urls,
+        bool $ocr = true,
+        bool $extractTables = true,
+        bool $fastMode = true,
+        int $chunkSize = 0,
+        int $maxPagesPerDocument = 100,
+        ?int $runTimeout = null,
+    ): Run {
+        $input = $this->buildInput(
+            $urls,
+            $ocr,
+            $extractTables,
+            $fastMode,
+            $chunkSize,
+            $maxPagesPerDocument,
+            $runTimeout,
+        );
+
+        return $this->startRun($input, $runTimeout, microtime(true) + $this->config->timeout);
+    }
+
+    /**
+     * Look a run up once, without waiting for it.
+     *
+     * The run must belong to the configured actor. Unless `Config::$actorId` is already the actor's Apify ID, the
+     * first such check of a client reads the actor (one extra request) to learn that ID.
+     *
+     * @throws InvalidArgumentException when `$runId` is not a well-formed run ID (no request is sent)
+     * @throws ApiException unknown run (code 404), a run of another actor, or another failed request
+     * @throws RateLimitException
+     * @throws SpendingLimitException
+     */
+    public function getRun(string $runId): Run
+    {
+        return $this->lookUpRun($runId, microtime(true) + $this->config->timeout);
+    }
+
+    /**
+     * @param  array<mixed>  $urls
+     * @return array<string, mixed>
+     *
+     * @throws InvalidArgumentException
+     */
+    private function buildInput(
+        array $urls,
+        bool $ocr,
+        bool $extractTables,
+        bool $fastMode,
+        int $chunkSize,
+        int $maxPagesPerDocument,
+        ?int $runTimeout,
+    ): array {
         $this->validateInput($urls, $chunkSize, $maxPagesPerDocument);
 
         if ($runTimeout !== null && $runTimeout < 0) {
             throw new InvalidArgumentException("runTimeout must be null, 0 or a positive number, got {$runTimeout}.");
         }
 
-        $input = [
+        return [
             'urls' => $urls,
             'ocr' => $ocr,
             'extractTables' => $extractTables,
@@ -117,14 +207,6 @@ final class Client
             'chunkSize' => $chunkSize,
             'maxPagesPerDocument' => $maxPagesPerDocument,
         ];
-
-        $deadline = microtime(true) + $this->config->timeout;
-        $run = $this->startRun($input, $runTimeout, $deadline);
-        $run = $this->awaitRun($run, $deadline);
-
-        $datasetId = $this->datasetId($run);
-
-        return $this->fetchDocuments($datasetId, max($deadline, microtime(true) + self::RESULTS_WINDOW_SECONDS));
     }
 
     /**
@@ -164,11 +246,9 @@ final class Client
     /**
      * @param  array<string, mixed>  $input
      * @param  int|null  $runTimeout  Per-call override of the run's `timeout` query parameter (0 = send none).
-     * @return array<mixed>
      */
-    private function startRun(array $input, ?int $runTimeout, float $deadline): array
+    private function startRun(array $input, ?int $runTimeout, float $deadline): Run
     {
-        $actor = str_replace('/', '~', $this->config->actorId);
         $options = ['json' => $input];
         $limit = $runTimeout ?? $this->config->runTimeout ?? $this->config->timeout;
 
@@ -176,54 +256,50 @@ final class Client
             $options['query'] = ['timeout' => $limit];
         }
 
-        $result = $this->request('POST', "/acts/{$actor}/runs", $options, deadline: $deadline);
+        $path = "/acts/{$this->actorPath()}/runs";
 
-        return $this->runData($result);
+        return $this->parseRun($this->request('POST', $path, $options, deadline: $deadline));
+    }
+
+    private function actorPath(): string
+    {
+        return str_replace('/', '~', $this->config->actorId);
     }
 
     /**
-     * @param  array<mixed>  $run
-     * @return array<mixed>
+     * Polls until the run has succeeded. When the deadline expires or ends the polling, the run is aborted (best
+     * effort).
+     *
+     * @throws ApiException
+     * @throws RateLimitException
+     * @throws SpendingLimitException
      */
-    private function awaitRun(array $run, float $deadline): array
+    private function pollRun(Run $run, float $deadline): Run
     {
         while (true) {
-            $status = $run['status'] ?? null;
-
-            if ($status === 'SUCCEEDED') {
+            if ($run->isSuccessful()) {
                 return $run;
             }
 
-            if (is_string($status) && in_array($status, self::FAILED_STATUSES, true)) {
-                $failedId = $run['id'] ?? null;
+            if ($run->status->isFailure()) {
                 $statusMessage = $this->statusMessage($run);
                 $detail = $statusMessage === null ? '' : ': '.mb_substr($this->cleanText($statusMessage), 0, 500);
 
                 throw new ApiException(
-                    "Actor run ended with status {$status}{$detail}",
-                    runId: is_string($failedId) ? $failedId : null,
+                    "Actor run ended with status {$run->status->value}{$detail}",
+                    runId: $run->id,
                     statusMessage: $statusMessage,
                 );
-            }
-
-            if (! is_string($status) || ! in_array($status, self::RUNNING_STATUSES, true)) {
-                throw new ApiException('Invalid API response: missing or unknown run status');
-            }
-
-            $runId = $run['id'] ?? null;
-
-            if (! is_string($runId)) {
-                throw new ApiException('Invalid API response: missing run ID');
             }
 
             $remaining = (int) ceil($deadline - microtime(true));
 
             if ($remaining <= 0) {
-                $suffix = $this->tryAbort($runId) ? ' and was aborted' : '';
+                $suffix = $this->tryAbort($run->id) ? ' and was aborted' : '';
 
                 throw new ApiException(
                     "Actor run did not finish within {$this->config->timeout} seconds{$suffix}",
-                    runId: $runId,
+                    runId: $run->id,
                     statusMessage: $this->statusMessage($run),
                 );
             }
@@ -231,37 +307,135 @@ final class Client
             $retrySkipped = false;
 
             try {
-                $result = $this->request('GET', "/actor-runs/{$runId}", [
-                    'query' => ['waitForFinish' => min(self::MAX_WAIT_SECONDS, $remaining)],
-                ], deadline: $deadline, retrySkipped: $retrySkipped);
+                $run = $this->fetchRun($run->id, $deadline, min(self::MAX_WAIT_SECONDS, $remaining), $retrySkipped);
             } catch (ApiException $e) {
                 // The deadline ends the wait here, so the run must not keep running and billing.
                 if ($retrySkipped || microtime(true) >= $deadline) {
-                    $this->tryAbort($runId);
+                    $this->tryAbort($run->id);
                 }
 
                 throw $e;
             }
+        }
+    }
 
-            $run = $this->runData($result);
+    /**
+     * @param  int|null  $waitForFinish  Let Apify hold the request open for up to this many seconds.
+     */
+    private function fetchRun(
+        string $runId,
+        float $deadline,
+        ?int $waitForFinish = null,
+        bool &$retrySkipped = false,
+    ): Run {
+        return $this->parseRun($this->request(
+            'GET',
+            "/actor-runs/{$runId}",
+            $waitForFinish === null ? [] : ['query' => ['waitForFinish' => $waitForFinish]],
+            deadline: $deadline,
+            retrySkipped: $retrySkipped,
+            runId: $runId,
+        ));
+    }
+
+    /** A run by an ID from outside: validated before it goes into a URL, and checked to be the configured actor's. */
+    private function lookUpRun(string $runId, float $deadline): Run
+    {
+        $this->assertRunId($runId);
+        $run = $this->fetchRun($runId, $deadline);
+        $this->assertOwnRun($run, $deadline);
+
+        return $run;
+    }
+
+    /**
+     * @throws InvalidArgumentException
+     */
+    private function assertRunId(string $runId): void
+    {
+        if (preg_match(self::ID_PATTERN, $runId) !== 1) {
+            throw new InvalidArgumentException('runId must be 1 to 64 letters and digits.');
+        }
+    }
+
+    /**
+     * @throws ApiException when the run is another actor's, or that cannot be told
+     */
+    private function assertOwnRun(Run $run, float $deadline): void
+    {
+        if ($run->actId === null || $run->actId === '') {
+            throw new ApiException('Invalid API response: missing actor ID of the run', runId: $run->id);
+        }
+
+        if ($run->actId === $this->config->actorId) {
+            return;
+        }
+
+        // Without a "user/name" form the configured value is the actor's ID itself, so there is nothing to look up.
+        $isName = strpbrk($this->config->actorId, '/~') !== false;
+
+        if ($isName && $run->actId === $this->actorApiId($run->id, $deadline)) {
+            return;
+        }
+
+        throw new ApiException(
+            "Run {$run->id} does not belong to the actor {$this->config->actorId}",
+            runId: $run->id,
+        );
+    }
+
+    private function actorApiId(string $runId, float $deadline): string
+    {
+        if ($this->actorApiId === null) {
+            $result = $this->request('GET', "/acts/{$this->actorPath()}", deadline: $deadline, runId: $runId);
+            $id = is_array($result['data'] ?? null) ? ($result['data']['id'] ?? null) : null;
+
+            if (! is_string($id) || $id === '') {
+                throw new ApiException('Invalid API response: missing actor ID', runId: $runId);
+            }
+
+            $this->actorApiId = $id;
+        }
+
+        return $this->actorApiId;
+    }
+
+    /**
+     * @param  array<mixed>  $result
+     */
+    private function parseRun(array $result): Run
+    {
+        $data = $this->runData($result);
+        $id = $data['id'] ?? null;
+
+        if (! is_string($id) || preg_match(self::ID_PATTERN, $id) !== 1) {
+            throw new ApiException('Invalid API response: missing run ID');
+        }
+
+        $status = $data['status'] ?? null;
+
+        if (! is_string($status) || RunStatus::tryFrom($status) === null) {
+            throw new ApiException('Invalid API response: missing or unknown run status', runId: $id);
+        }
+
+        try {
+            return Run::fromArray($data);
+        } catch (InvalidArgumentException $e) {
+            throw new ApiException('Invalid API response: '.$e->getMessage(), 0, $e, $id);
         }
     }
 
     /**
      * The run's statusMessage as a control-character-free string capped at 2000 characters, or null when it is
-     * missing, not a string or empty.
-     *
-     * @param  array<mixed>  $run
+     * missing or empty.
      */
-    private function statusMessage(array $run): ?string
+    private function statusMessage(Run $run): ?string
     {
-        $message = $run['statusMessage'] ?? null;
-
-        if (! is_string($message)) {
+        if ($run->statusMessage === null) {
             return null;
         }
 
-        $message = trim(mb_substr($this->cleanText($message), 0, 2000));
+        $message = trim(mb_substr($this->cleanText($run->statusMessage), 0, 2000));
 
         return $message === '' ? null : $message;
     }
@@ -303,15 +477,12 @@ final class Client
         }
     }
 
-    /**
-     * @param  array<mixed>  $run
-     */
-    private function datasetId(array $run): string
+    private function datasetId(Run $run): string
     {
-        $datasetId = $run['defaultDatasetId'] ?? null;
+        $datasetId = $run->defaultDatasetId;
 
-        if (! is_string($datasetId) || $datasetId === '') {
-            throw new ApiException('Invalid API response: missing dataset ID');
+        if ($datasetId === null || preg_match(self::ID_PATTERN, $datasetId) !== 1) {
+            throw new ApiException('Invalid API response: missing dataset ID', runId: $run->id);
         }
 
         return $datasetId;
@@ -320,13 +491,14 @@ final class Client
     /**
      * @return list<ConvertedDocument>
      */
-    private function fetchDocuments(string $datasetId, float $deadline): array
+    private function fetchDocuments(Run $run, float $deadline): array
     {
         $items = $this->request(
             'GET',
-            "/datasets/{$datasetId}/items",
+            "/datasets/{$this->datasetId($run)}/items",
             ['query' => ['format' => 'json']],
             deadline: $deadline,
+            runId: $run->id,
         );
 
         $documents = [];
@@ -339,7 +511,12 @@ final class Client
 
                 $documents[] = ConvertedDocument::fromArray($item);
             } catch (InvalidArgumentException $e) {
-                throw new ApiException("Invalid dataset item at index {$index}: ".$e->getMessage(), 0, $e);
+                throw new ApiException(
+                    "Invalid dataset item at index {$index}: ".$e->getMessage(),
+                    0,
+                    $e,
+                    $run->id,
+                );
             }
         }
 
@@ -397,6 +574,7 @@ final class Client
         ?int $maxRetries = null,
         ?float $deadline = null,
         bool &$retrySkipped = false,
+        ?string $runId = null,
     ): array {
         $maxRetries ??= $this->config->maxRetries;
         $options['headers'] = [
@@ -423,14 +601,14 @@ final class Client
                 }
 
                 if ($delay === null) {
-                    $this->handleBadResponse($e);
+                    $this->handleBadResponse($e, $runId);
                 }
 
                 ($this->sleeper)($delay);
 
                 continue;
             } catch (JsonException $e) {
-                throw new ApiException('Invalid API response: malformed JSON', 0, $e);
+                throw new ApiException('Invalid API response: malformed JSON', 0, $e, $runId);
             } catch (GuzzleException $e) {
                 // A run start is only repeated when the request provably never reached the server.
                 $retryable = $method !== 'POST' || $this->neverSent($e);
@@ -447,11 +625,11 @@ final class Client
                     $retrySkipped = true;
                 }
 
-                throw new ApiException('API request failed: '.$e->getMessage(), 0, $e);
+                throw new ApiException('API request failed: '.$e->getMessage(), 0, $e, $runId);
             }
 
             if (! is_array($decoded)) {
-                throw new ApiException('Invalid API response: unexpected JSON');
+                throw new ApiException('Invalid API response: unexpected JSON', runId: $runId);
             }
 
             return $decoded;
@@ -534,26 +712,27 @@ final class Client
         return $timestamp === false ? null : max(0, $timestamp - time());
     }
 
-    private function handleBadResponse(BadResponseException $e): never
+    private function handleBadResponse(BadResponseException $e, ?string $runId): never
     {
         $response = $e->getResponse();
 
         if ($response->getStatusCode() === 429) {
-            throw new RateLimitException('Rate limit exceeded', $this->parseRetryAfter($e) ?? 60);
+            throw new RateLimitException('Rate limit exceeded', $this->parseRetryAfter($e) ?? 60, $runId);
         }
 
         if ($response->getStatusCode() === 402) {
-            $this->throwSpendingLimit($e);
+            $this->throwSpendingLimit($e, $runId);
         }
 
         throw new ApiException(
             "API request failed with status {$response->getStatusCode()}: ".$e->getMessage(),
             $response->getStatusCode(),
             $e,
+            $runId,
         );
     }
 
-    private function throwSpendingLimit(BadResponseException $e): never
+    private function throwSpendingLimit(BadResponseException $e, ?string $runId): never
     {
         $error = null;
 
@@ -570,6 +749,7 @@ final class Client
             $message === '' ? 'Apify spending or usage limit reached (HTTP 402)' : $message,
             402,
             $e,
+            $runId,
             errorType: $type === '' ? null : $type,
         );
     }

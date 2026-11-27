@@ -14,11 +14,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- A run reported as `ABORTING` or `TIMING-OUT` while `convert()` waits is now polled until it has ended (and reported as `ABORTED` or `TIMED-OUT`) instead of failing with `unknown run status`. Run and dataset IDs in API responses must be alphanumeric.
 - Failed, aborted and timed-out run errors now read `Actor run ended with status X: <statusMessage>` when the run has a non-empty string `statusMessage` (control characters stripped, capped at 500 characters); unchanged otherwise.
 - Behavior change: starting a run now sends Apify's run `timeout` (seconds) as a query parameter of the run-start request, by default the value of `Config::$timeout`, so a run can no longer outlive the time the client is willing to wait. Set `Config::$runTimeout = 0` (or pass `runTimeout: 0` per call) to send nothing and keep the Actor's own default limit.
 
 ### Added
 
+- Run handles: `Client::start()` (the arguments of `convert()`) starts a run and returns a `Run` at once, `Client::getRun()` looks a run up once. New `Run` DTO and `RunStatus` enum. `getRun()` rejects malformed run IDs with `InvalidArgumentException` before any request and runs of another actor with `ApiException`.
+- `RateLimitException` takes an optional third constructor argument `$runId`; errors of requests that belong to a known run (polling, results) now carry `ApiException::$runId`.
 - `ErrorCode::TimeLimit` (`time_limit`): a document the Actor skipped because too little time was left in the run (not billed); `getErrorCode()` now returns it instead of null.
 - `Results` helpers for documents without a result row: `inputCount()`, `missingIndexes()`, `isComplete()` and `unprocessed()`, matching rows by normalized `url`. `convert()` returns one row per processed document, in the Actor's finishing order, with fewer rows on the free plan (first 3), with duplicate URLs, at the spending limit or after a shutdown. A row with an error code, including `time_limit`, counts as processed. Docblock, README and llm.txt no longer say "one result per URL, in order".
 - `SpendingLimitException` (extends `ApiException`, final): thrown for HTTP 402 (Apify monthly usage or spending limit reached) instead of a generic `ApiException`. Code 402, `$errorType` (`?string`, Apify's error `type`, null if the body is unparseable), message from the API (control characters stripped, capped at 500 characters). Never retried.
