@@ -5,6 +5,7 @@ declare(strict_types=1);
 use DocumentToMarkdown\Config;
 use DocumentToMarkdown\DTO\Run;
 use DocumentToMarkdown\Exception\ApiException;
+use DocumentToMarkdown\Exception\BatchException;
 use DocumentToMarkdown\Exception\RateLimitException;
 use DocumentToMarkdown\Exception\SpendingLimitException;
 use DocumentToMarkdown\RunStatus;
@@ -241,4 +242,17 @@ test('a failed abort carries the run ID', function () {
         expect($e->getCode())->toBe(404)
             ->and($e->runId)->toBe('run1');
     }
+});
+
+test('convertMany still aborts a batch whose time is up', function () {
+    $history = [];
+    $client = makeClient(
+        [apifyRun('RUNNING'), apifyRun('ABORTING')],
+        $history,
+        new Config(timeout: 0, maxRetries: 0),
+    );
+
+    expect(fn () => $client->convertMany(['https://example.com/a.pdf']))
+        ->toThrow(BatchException::class, 'was aborted')
+        ->and(sentRequests($history)[1])->toBe('POST /v2/actor-runs/run1/abort');
 });

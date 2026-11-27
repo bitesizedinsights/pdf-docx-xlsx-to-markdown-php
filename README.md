@@ -138,6 +138,37 @@ Helpers: `isSuccessful()`, `isPartial()`, `isFailed()`, `getFormat()`, `getError
 
 </details>
 
+## Start Now, Collect Later: Async Conversion with Run IDs
+
+`convert()` blocks until the documents are ready. For large batches, queue jobs or web requests, split it into steps: `start()` returns as soon as the run is created and the work continues on Apify, so you can store the run ID and collect the documents later, even from another process.
+
+```php
+$run = $client->start($urls, chunkSize: 512, runTimeout: 1800);  // returns at once
+$runId = $run->id;                                              // store it
+
+// later, in the same or another process
+$run = $client->wait($runId, timeout: 300);  // polls until the run succeeded (or throws)
+$documents = $client->results($run);         // the same list<ConvertedDocument> as convert()
+```
+
+| Method | Purpose |
+| --- | --- |
+| `start(...)` | Same arguments as `convert()`. Starts one run and returns a `Run`. |
+| `getRun(string $runId)` | Looks the run up once, without waiting. Check `$run->status` (`RunStatus`) and `$run->isFinished()`. |
+| `wait(Run\|string $run, ?int $timeout = null)` | Polls until the run succeeded. Throws `ApiException` when it ends as `FAILED`, `ABORTED` or `TIMED-OUT` or does not finish within `$timeout` seconds (default `Config::$timeout`). Never aborts. |
+| `results(Run\|string $run)` | Reads the documents of a succeeded run. Throws `ApiException` for any other status, without waiting. |
+| `abort(Run\|string $run)` | Asks Apify to stop the run and returns the raw run data (status usually `ABORTING` or `ABORTED`). |
+
+`Run` has `id`, `status`, `defaultDatasetId`, `startedAt`, `finishedAt`, `statusMessage` and `actId` (Apify's ID of the actor), the helpers `isFinished()` and `isSuccessful()`, implements `JsonSerializable` and has `toArray()`/`fromArray()`. `RunStatus` is `Ready`, `Running`, `Succeeded`, `Failed`, `Aborting`, `Aborted`, `TimingOut` or `TimedOut`; `isFinished()` is true for `Succeeded`, `Failed`, `Aborted` and `TimedOut`, `isFailure()` for the last three.
+
+- **Billing:** every `start()` call is a new, separately billed run; `getRun()`, `wait()` and `results()` never start one. `start()` repeats its request only after a 429 or when it provably never left (see [Retries and Backoff](#retries-and-backoff)). If it throws anything else, such as a 5xx or a timeout, the run may exist: check the Apify Console before calling it again. When the error carries `$e->runId`, the run does exist.
+- **Run time limit:** it applies to `start()` too and defaults to `Config::$timeout` (600 s), however long you wait before collecting. For long jobs pass `runTimeout` (see [Run timeout](#run-timeout)).
+- **Waiting:** unlike `convert()`, `wait()` leaves a run that is still working alone when its time is up. The `ApiException` carries `$runId`: call `wait()` again, or `abort()` to stop paying for it. For a status check that never throws for a running or failed run, use `getRun()`.
+- **Failed and aborted runs:** `results()` only reads successful runs. What an unsuccessful run had stored stays in its dataset in the Apify Console.
+- **Run IDs:** an ID must be 1 to 64 letters and digits, otherwise `InvalidArgumentException` is thrown before any request. An unknown ID gives an `ApiException` with code 404. The same happens to reading results after Apify has deleted the run's data (see your plan's data retention).
+- **Runs of other actors:** `getRun()`, and `wait()` and `results()` called with an ID, throw an `ApiException` for a run that does not belong to the configured actor. Unless `Config::$actorId` is the actor's Apify ID, the first such check of a client costs one extra request to read the actor. A `Run` object passed to `wait()`, `results()` or `abort()` is trusted (only its IDs are validated), so only restore it with `fromArray()` from your own storage; store just the ID when in doubt. `abort()` does not check the owner.
+- **Matching rows:** `results()` returns rows like `convert()` does, so keep your URL list with the run ID to use the [`Results` helpers](#documents-without-a-result).
+
 ## Documents without a result
 
 `convert()` returns one row per processed document. Fewer rows come back on the free plan (first 3 documents), with duplicate URLs (processed once), at the spending limit or after a shutdown; documents that were not started then have no row. A row with an error code, including `time_limit` (document skipped because too little time was left in the run, not billed), is a processed row, not a missing one. Rows carry no index, so `Results` matches them by `url` after the Actor's normalization (control characters and surrounding whitespace stripped, a scheme-less URL gets `https://`, repeats dropped):
@@ -223,7 +254,7 @@ $client = (new Client(new Config(
 )))->setApifyKey($apiToken);
 ```
 
-When `timeout` expires, the client asks Apify to abort the run (best effort, with a request timeout of at most 10 seconds) so it does not keep running and billing, then throws an `ApiException` saying `... and was aborted` with the run ID in `$e->runId`. If the abort request itself fails, the original message without `and was aborted` is thrown. FAILED, ABORTED and TIMED-OUT runs never trigger an abort, and rate limits and connection errors only when they use up `timeout` while polling (see Retries and Backoff). To stop a run yourself, call `$client->abort($runId)`, which returns the run data (status usually `ABORTING` or `ABORTED`).
+When `timeout` expires, the client asks Apify to abort the run (best effort, with a request timeout of at most 10 seconds) so it does not keep running and billing, then throws an `ApiException` saying `... and was aborted` with the run ID in `$e->runId`. If the abort request itself fails, the original message without `and was aborted` is thrown. FAILED, ABORTED and TIMED-OUT runs never trigger an abort, and rate limits and connection errors only when they use up `timeout` while polling (see Retries and Backoff). To stop a run yourself, call `$client->abort($runId)` (a run ID or a `Run`), which returns the run data (status usually `ABORTING` or `ABORTED`).
 
 ### Run timeout
 
@@ -247,7 +278,9 @@ Failed requests are retried automatically, by default up to 3 times with exponen
 - **Spending or usage limit (402):** never retried, a `SpendingLimitException` is thrown right away.
 - **Other errors (4xx, including 408):** never retried.
 
-**Overall time limit:** `Config::$timeout` also bounds the retries. It covers the run start, the wait for the run and all retries: no retry is started whose wait would pass it, and the timeout of each request is cut to the time left plus 5 seconds. Reading the results of a successful run always gets at least 30 seconds, so a call can take somewhat longer than `timeout`. If polling fails because this time is used up (a skipped retry, or a request that outlived it), the client aborts the run (best effort) and the error of that last request is thrown.
+**Overall time limit:** `Config::$timeout` also bounds the retries. For `convert()` it covers the run start, the wait for the run and all retries: no retry is started whose wait would pass it, and the timeout of each request is cut to the time left plus 5 seconds. Reading the results of a successful run always gets at least 30 seconds, so a call can take somewhat longer than `timeout`. If polling fails because this time is used up (a skipped retry, or a request that outlived it), the client aborts the run (best effort) and the error of that last request is thrown.
+
+`start()`, `getRun()`, `wait()`, `results()` and `abort()` called on their own each get this limit (`wait()` uses its `$timeout` argument if given, `results()` allows at least 30 seconds). `wait()` never aborts.
 
 ```php
 $client = (new Client(new Config(maxRetries: 5, retryBaseDelay: 2.0, retryMaxDelay: 60.0)))->setApifyKey($apiToken);
@@ -264,7 +297,7 @@ $client = new Client(onRetry: static fn (\DocumentToMarkdown\DTO\RetryEvent $eve
 
 ## Error Handling for Document Conversion in PHP
 
-- `InvalidArgumentException`: thrown before any request when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
+- `InvalidArgumentException`: thrown before any request for a malformed run ID, or when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
 - `MissingApiKeyException` (extends `ApiException`): no key via `setApifyKey()` and neither `APIFY_API_TOKEN` nor `APIFY_TOKEN` is set.
 - `RateLimitException` (extends `ApiException`): HTTP 429, with `retryAfter` in seconds.
 - `SpendingLimitException` (extends `ApiException`): HTTP 402, the Apify account reached its monthly usage or spending limit (or the feature is not available to it). Thrown on any request (run start, polling, dataset, abort) and never retried. `getCode()` is 402, `$e->errorType` holds Apify's error `type` from the response body (for example `platform-feature-disabled`, `actor-is-not-rented`; `null` if the body cannot be parsed) and the message is the API's message (control characters stripped, capped at 500 characters). To fix it, raise the spending or monthly usage limit in the Apify Console. Catch it before `ApiException`: `catch (SpendingLimitException $e) { ... } catch (ApiException $e) { ... }`.
@@ -316,6 +349,7 @@ Runnable scripts in [`examples/`](examples):
 - [`05-scans-and-ocr.php`](examples/05-scans-and-ocr.php): scanned documents versus digital files
 - [`06-error-handling.php`](examples/06-error-handling.php): rate limits, API errors and failed documents
 - [`07-save-to-file.php`](examples/07-save-to-file.php): save each document as a Markdown file, without overwriting files (target directory as optional argument, default `./markdown`)
+- [`08-async-run.php`](examples/08-async-run.php): start a run, keep its ID and collect the documents later
 
 ## FAQ
 
