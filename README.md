@@ -91,7 +91,7 @@ See the [Actor page](https://apify.com/bite-sized-insights/document-to-markdown)
 
 ## How to Convert Documents to Markdown in PHP
 
-`Client::convert()` starts one Actor run for all URLs, waits for it to finish and returns one `ConvertedDocument` per processed document, in the order the Actor finished them (not necessarily the input order; match rows by `url`). Fewer rows than URLs come back on the free plan (first 3 documents), with duplicate URLs, at the spending limit or after a shutdown; use `Results::missingIndexes()` and `Results::unprocessed()` to find the documents without a row, see [Documents without a result](#documents-without-a-result).
+`Client::convert()` starts one Actor run for up to 100 URLs (for more, see [`convertMany()`](#convert-more-than-100-documents-in-batches)), waits for it to finish and returns one `ConvertedDocument` per processed document, in the order the Actor finished them (not necessarily the input order; match rows by `url`). Fewer rows than URLs come back on the free plan (first 3 documents), with duplicate URLs, at the spending limit or after a shutdown; use `Results::missingIndexes()` and `Results::unprocessed()` to find the documents without a row, see [Documents without a result](#documents-without-a-result).
 
 ```php
 $documents = $client->convert(
@@ -187,7 +187,49 @@ $rest = Results::unprocessed($documents, $urls);
 $more = $client->convert(array_values($rest));
 ```
 
-Documents are converted two at a time, so a large batch of big or scanned files can take long; if `Config::$timeout` is too short for it, raise it or split the URLs into several calls, and send the `time_limit` rows again.
+Documents are converted two at a time, so a large batch of big or scanned files can take long; if `Config::$timeout` is too short for it, raise it or use smaller batches (see [Timeouts](#timeouts)), and send the `time_limit` rows again.
+
+## Convert More Than 100 Documents in Batches
+
+`Client::convertMany()` takes any number of URLs, splits them into batches of at most `$batchSize` (1 to 100, default 100) and converts them one batch after another. **Every batch is a separate Actor run and is billed on its own** (its own start fee, and on the free plan one of your free runs). An Apify spending limit that applies per run does not cap the call as a whole.
+
+```php
+use DocumentToMarkdown\Client;
+use DocumentToMarkdown\Config;
+use DocumentToMarkdown\Exception\BatchException;
+use DocumentToMarkdown\Results;
+
+$client = (new Client(new Config(timeout: 900)))->setApifyKey($apiToken);
+
+try {
+    $documents = $client->convertMany($urls, chunkSize: 512, batchSize: 25);
+    $missing = Results::unprocessed($documents, $urls); // [] when everything got a row
+} catch (BatchException $e) {
+    save($e->results);      // documents of the batches completed before the failure: paid for, keep them
+    $e->batch;              // number of the failed batch (from 1), of $e->batchCount
+    $e->runId;              // its run, when known: look at it before converting its inputs again
+    $e->failedUrls;         // URLs of the failed batch
+    $e->pendingUrls;        // URLs of the batches that were never started: safe to convert
+    $e->getPrevious();      // the cause, e.g. SpendingLimitException, RateLimitException or ApiException
+}
+```
+
+It takes the same parameters as `convert()`, plus `batchSize`, and returns one list of `ConvertedDocument`.
+
+- **Duplicates:** the whole list is deduplicated before it is split, the way a single run does it (control characters and surrounding whitespace stripped, a scheme-less URL gets `https://`, empty values dropped, the first occurrence wins), so a repeated URL is not converted and billed in two batches.
+- **Order:** batch by batch; within a batch in the order the Actor finished the documents. Match results by `url`.
+- **Validation:** all URLs and options are checked before the first run starts. An invalid argument, including a `batchSize` outside 1 to 100, throws `InvalidArgumentException` and nothing is billed. Checks that only the Actor makes (for example a URL that is not http or https) fail the run of their batch.
+- **Empty input:** an empty list, or one with only blank entries, returns `[]` without a request.
+- **Missing rows stop the call:** when a batch returns fewer rows than it has URLs (free plan cap of 3 documents, spending limit, shutdown), no further batch is started and the results so far are returned without an exception. Always check `Results::unprocessed($documents, $urls)`. A failed document, also with `time_limit`, is a row and does not stop the call.
+- **Failures:** any error in a batch, in the first one too, ends the call with a `BatchException` (it extends `ApiException`). Only `MissingApiKeyException` before the first run is thrown as it is. A `catch (SpendingLimitException)` or `catch (RateLimitException)` does not catch it: look at `getPrevious()`.
+- **No repeats:** a batch is never run again. Retries happen only for single requests, under the rules in [Retries and Backoff](#retries-and-backoff).
+- **After a failure:** `failedUrls` and `pendingUrls` keep your original array keys. The run of the failed batch may have converted, and billed, some documents, and after an error while polling or reading the results it may still be working or have finished completely. Before you convert `failedUrls` again, look at that run: `$client->wait($e->runId)` followed by `$client->results($e->runId)` reads it without starting a new run (see [Start Now, Collect Later](#start-now-collect-later-async-conversion-with-run-ids)). `results()` reads successful runs only; for a failed or aborted run check its dataset in the Apify Console. `runId` is `null` when it is not known, for example after a timeout of the run-start request, which does not prove that no run was started.
+
+Results are held in memory until the call returns. A process that is killed (for example by PHP's `max_execution_time`) loses them, so run long conversions from the command line or a queue worker, or call `convertMany()` with slices of your list and store each result.
+
+### Timeouts
+
+`Config::$timeout` (default 600 s) and the run timeout apply to **each batch**, so a call can take up to the number of batches times that long, plus the time to read the results. The Actor converts two documents at a time, and a single large or scanned document can take up to about 7 minutes, so a batch of 100 can take longer than 600 s. When that happens, either documents come back as `failed` rows with `time_limit` (not billed), or the client's wait expires first, the run is aborted and the batch fails. For large or scanned files, raise `timeout` (it is also sent as the run timeout, unless you set `runTimeout`) or lower `batchSize`.
 
 ## Save Markdown to Files in PHP
 
@@ -298,6 +340,7 @@ $client = new Client(onRetry: static fn (\DocumentToMarkdown\DTO\RetryEvent $eve
 ## Error Handling for Document Conversion in PHP
 
 - `InvalidArgumentException`: thrown before any request for a malformed run ID, or when `urls` has fewer than 1 or more than 100 entries, a URL is not a string or is longer than 2048 characters, `chunkSize` is not 0 or 100 to 4000, or `maxPagesPerDocument` is outside 1 to 200.
+- `BatchException` (extends `ApiException`): thrown by `convertMany()` only, when a batch fails; it keeps the results of the earlier batches, see [Convert More Than 100 Documents](#convert-more-than-100-documents-in-batches).
 - `MissingApiKeyException` (extends `ApiException`): no key via `setApifyKey()` and neither `APIFY_API_TOKEN` nor `APIFY_TOKEN` is set.
 - `RateLimitException` (extends `ApiException`): HTTP 429, with `retryAfter` in seconds.
 - `SpendingLimitException` (extends `ApiException`): HTTP 402, the Apify account reached its monthly usage or spending limit (or the feature is not available to it). Thrown on any request (run start, polling, dataset, abort) and never retried. `getCode()` is 402, `$e->errorType` holds Apify's error `type` from the response body (for example `platform-feature-disabled`, `actor-is-not-rented`; `null` if the body cannot be parsed) and the message is the API's message (control characters stripped, capped at 500 characters). To fix it, raise the spending or monthly usage limit in the Apify Console. Catch it before `ApiException`: `catch (SpendingLimitException $e) { ... } catch (ApiException $e) { ... }`.
@@ -371,7 +414,7 @@ Public http(s) links to PDF, DOCX, PPTX, XLSX, HTML or image files (PNG, JPEG, T
 
 ### What are the limits?
 
-Up to 100 URLs per call, 50 MB per file, and 1 to 200 converted pages per document (`maxPagesPerDocument`). Legacy DOC, PPT and XLS files, plain text, archives and password-protected files are not supported.
+Up to 100 URLs per run (`convert()`; `convertMany()` takes more and starts one run per 100), 50 MB per file, and 1 to 200 converted pages per document (`maxPagesPerDocument`). Legacy DOC, PPT and XLS files, plain text, archives and password-protected files are not supported.
 
 ### How do I prepare documents for a RAG pipeline?
 

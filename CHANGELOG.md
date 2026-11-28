@@ -21,6 +21,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `Client::convertMany()`: converts any number of URLs in batches of at most `batchSize` (1 to 100, default 100), one separately billed run each. The whole list is deduplicated first, all arguments are validated before the first run, no further batch is started after one that returns fewer rows than URLs, and no batch is repeated. `Config::$timeout` applies per batch.
+- `BatchException` (extends `ApiException`, final): a failed batch of `convertMany()` keeps the earlier results (`$results`) and names the URLs of the failed batch (`$failedUrls`) and of those never started (`$pendingUrls`), with `$batch`, `$batchCount`, `$runId` and the cause as `getPrevious()`.
+- Docs: timeouts of large batches.
 - Retry hook: an optional fourth `Client` constructor argument `$onRetry` receives a `DTO\RetryEvent` (method, path with masked IDs, retry number, delay, HTTP status or cURL error, `message()`; no token or query) before the wait of each retry, for logging. What it throws is ignored. The retry rules now live in one internal class, `Support\Retrier`.
 - Docs: saving results to files (README and `examples/07-save-to-file.php`) and when the `too_many_pages` and `service_unavailable` error codes occur.
 - Run handles: `Client::start()` (the arguments of `convert()`) starts a run and returns a `Run` at once, `Client::getRun()` looks a run up once. New `Run` DTO and `RunStatus` enum. `getRun()` rejects malformed run IDs with `InvalidArgumentException` before any request and runs of another actor with `ApiException`.

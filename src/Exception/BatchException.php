@@ -19,8 +19,9 @@ final class BatchException extends ApiException
      * @param  int  $batch  Number of the failed batch, starting at 1.
      * @param  int  $batchCount  Number of batches of the whole call.
      * @param  array<int|string, string>  $failedUrls  URLs of the failed batch, with their original keys. Its run may
-     *                                                 have been started, and may have converted (and billed) some of
-     *                                                 them: check the run before converting them again.
+     *                                                 have been started, may have converted (and billed) some of them
+     *                                                 and may still be working: look at it before converting
+     *                                                 them again.
      * @param  array<int|string, string>  $pendingUrls  URLs of the batches that were never started, original keys.
      * @param  string|null  $runId  Run of the failed batch. Null when unknown, which does not prove that none was
      *                              started (for example after a timeout of the run-start request).
