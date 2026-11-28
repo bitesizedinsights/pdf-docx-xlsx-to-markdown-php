@@ -2,43 +2,24 @@
 
 > PHP client that converts PDF, Word, PowerPoint, Excel, HTML and image documents to Markdown via the Apify Actor "Document to Markdown", returning typed DTOs.
 
-Key facts: package `bitesizedinsights/pdf-docx-xlsx-to-markdown`, install with `composer require bitesizedinsights/pdf-docx-xlsx-to-markdown`, PHP ^8.3, namespace `DocumentToMarkdown`, entry class `DocumentToMarkdown\Client`, authentication with an Apify API token.
+Use it to turn public document links into Markdown, per-page text, tables and RAG chunks. `convert()` blocks until the run is done; `start()`, `wait()` and `results()` split it. It does not take local file uploads.
 
-## Docs
-- [README](https://github.com/bitesizedinsights/pdf-docx-xlsx-to-markdown-php/blob/master/README.md): usage, pricing and FAQ
-- [Actor](https://apify.com/bite-sized-insights/document-to-markdown): the underlying Apify Actor
+## Quick facts
+- Package: `bitesizedinsights/pdf-docx-xlsx-to-markdown`
+- Install: `composer require bitesizedinsights/pdf-docx-xlsx-to-markdown`
+- Requires: PHP ^8.3, `guzzlehttp/guzzle` ^7.0 || ^8.0
+- Namespace: `DocumentToMarkdown`, entry class `DocumentToMarkdown\Client`
+- Actor: `bite-sized-insights/document-to-markdown` (https://apify.com/bite-sized-insights/document-to-markdown)
 
-## API
-- `Client::__construct(?Config $config = null, ?GuzzleHttp\ClientInterface $http = null, ?Closure $sleeper = null, ?Closure $onRetry = null)`; `$sleeper` is an injectable `Closure(float $seconds): void` that the retry loop calls to wait between retries (default usleep), replaced in tests to avoid real delays
-- `Client::setApifyKey(string $apiKey): static` - sets the Apify API key; without it `APIFY_API_TOKEN` or `APIFY_TOKEN` is read from the environment, and `MissingApiKeyException` is thrown on the first API call if neither is set
-- `Client::convert(array $urls, bool $ocr = true, bool $extractTables = true, bool $fastMode = true, int $chunkSize = 0, int $maxPagesPerDocument = 100, ?int $runTimeout = null): ConvertedDocument[]` - one result per processed document, in the order the Actor finished them, matched by url (fewer rows on the free plan (first 3), with duplicate URLs, at the spending limit or after a shutdown; a time_limit error row counts as processed). `$urls`: 1-100 public http(s) links, 50 MB each. `$chunkSize`: 0 = none, else 100-4000 tokens. `$maxPagesPerDocument`: 1-200. Out-of-range values throw InvalidArgumentException before any request (urls 1-100 strings of max 2048 chars, chunkSize 0 or 100-4000, maxPagesPerDocument 1-200).
-- `Client::start(...same arguments as convert(), including ?int $runTimeout = null): Run` - starts one separately billed run and returns at once, no polling; same run-start retry rule and run time limit default as convert(); after any other error the run may exist, do not call again blindly (an error with `runId` means it exists)
-- `Client::getRun(string $runId): Run` - one lookup; `Client::wait(Run|string $run, ?int $timeout = null): Run` - polls until SUCCEEDED, keeps polling on ABORTING/TIMING-OUT, ApiException on FAILED/ABORTED/TIMED-OUT or when `$timeout` (default Config::$timeout) expires, never aborts, can be called again; `Client::results(Run|string $run): ConvertedDocument[]` - dataset of a SUCCEEDED run, ApiException otherwise, never waits. A run ID must match 1-64 letters/digits (InvalidArgumentException before any request); unknown ID = ApiException code 404. getRun() and wait()/results() with an ID reject runs of another actor (ApiException; one extra GET of the actor once per client unless Config::$actorId is the Apify actor ID); a passed Run object is trusted, only its IDs are validated. convert() is start + wait + results, but aborts the run when its time is up
-- DTO `Run` (final readonly): id: string, status: RunStatus, defaultDatasetId: ?string, startedAt: ?string, finishedAt: ?string, statusMessage: ?string (raw), actId: ?string; isFinished(), isSuccessful(), toArray() (Apify field names), fromArray(), JsonSerializable
-- Enum `RunStatus`: Ready, Running, Succeeded, Failed, Aborting, Aborted, TimingOut ('TIMING-OUT'), TimedOut ('TIMED-OUT'); isFinished(), isFailure()
-- `Client::convertMany(array $urls, bool $ocr = true, bool $extractTables = true, bool $fastMode = true, int $chunkSize = 0, int $maxPagesPerDocument = 100, ?int $runTimeout = null, int $batchSize = 100): ConvertedDocument[]` - any number of URLs, one separately billed run per batch of at most `$batchSize` (1-100) URLs, run sequentially. Deduplicates the whole list first (same normalization as a run). Results batch by batch, within a batch in finishing order, match by url. All arguments validated before the first run (InvalidArgumentException, nothing started). Empty or all-blank input returns [] without a request or API key. A batch with fewer rows than URLs (free plan, spending limit, shutdown) stops the call: no further runs, results returned without exception, check Results::unprocessed(). Rows with errors incl. time_limit are rows. Config::$timeout and runTimeout apply per batch; a batch of 100 can exceed the default 600 s (raise timeout or lower batchSize). Any error in any batch throws BatchException, except MissingApiKeyException before the first run. A batch is never run again
-- `BatchException` (extends `ApiException`, final, namespace `DocumentToMarkdown\Exception`): readonly `$results` (ConvertedDocument[] of earlier batches), `$batch` (failed batch, from 1), `$batchCount`, `$failedUrls` and `$pendingUrls` (never started) with the original array keys; `getPrevious()` = cause (e.g. SpendingLimitException, RateLimitException), `getCode()`, `$runId` (run of the failed batch, also for dataset errors; null = unknown, not proof that no run exists) and `$statusMessage` from the failed batch. The failed run may have converted and billed documents and may still be running (e.g. after a polling error): before converting the failed inputs again, read it with wait($e->runId) and results($e->runId), which start no run (results() only for SUCCEEDED runs)
-- `Config(string $actorId = 'bite-sized-insights/document-to-markdown', string $baseUrl = 'https://api.apify.com/v2', int $timeout = 600, int $requestTimeout = 90, int $maxRetries = 3, float $retryBaseDelay = 1.0, float $retryMaxDelay = 30.0, ?int $runTimeout = null)`; runTimeout = Apify run time limit in seconds, sent as the `timeout` query parameter on the run-start POST only: null (default) = Config::$timeout, 0 = send none (Actor default), negative = InvalidArgumentException; per call: `convert(..., ?int $runTimeout = null)` overrides Config (0 = none); retries 429/5xx/connection with backoff, jitter and Retry-After (seconds or HTTP date); POST run start only on 429 or failed connection
-- Retry safety and time limit: the run-start POST is repeated only after a 429 or a connection failure that shows the request was never sent (cURL errors 5, 6, 7, 35, Guzzle 8 `ConnectTimeoutException`, or a non-timeout connection failure without a cURL code; on Guzzle 7 never after cURL error 28); `Retry-After` is honoured on 429 and 503 (above `retryMaxDelay` the error is thrown); 408 and other 4xx are never retried. `Config::$timeout` covers the run start, the wait for the run and all retries: a retry whose wait would pass it is skipped, each request timeout is cut to the time left plus 5 s, reading the results of a successful run keeps at least 30 s, and if polling fails because the time is used up the run is aborted best effort and the last request's error is thrown. This describes one convert() call; start(), getRun(), wait() (its `$timeout` if given), results() (at least 30 s) and abort() each get the limit on their own; wait() never aborts
-- Retry hook: the fourth `Client::__construct` argument `?Closure $onRetry` is called with a `RetryEvent` (`DocumentToMarkdown\DTO\RetryEvent`) before the wait of each retry; final readonly: `string $method`, `string $path` (IDs masked as `{id}`), `int $retry` (from 1), `int $maxRetries`, `float $delay`, `?int $status`, `?int $curlError`, `message(): string`; holds no token, query or body; what the callback throws is ignored. A `Retry-After` above `retryMaxDelay` is never clamped: the error is thrown at once.
-- `Results` (static helpers, rows matched by normalized url): inputCount(array $urls): int (deduplicated), missingIndexes(array $results, array $urls): list<int> (1-based positions in the deduplicated list without a row), isComplete(array $results, array $urls): bool, unprocessed(array $results, array $urls): array<int, string> (URLs without a row, original keys preserved; pass array_values() to a second convert() call)
-- Serialization: all DTOs implement JsonSerializable and toArray() in the Actor's snake_case shape (pages_converted, ocr_pages, total_pages, error_code); fromArray(toArray()) restores them
-- DTO `ConvertedDocument`: url: string, status: DocumentStatus, pagesConverted: int, ocrPages: int, truncated: bool, pages: Page[], tables: Table[], chunks: Chunk[], format: ?string, title: ?string, totalPages: ?int, markdown: ?string, errorCode: ?string, error: ?string, rawStatus: string (status as sent by the Actor; also the optional last constructor argument and the `status` value in toArray()). An unknown status maps to DocumentStatus::Failed (rawStatus differs from status->value; errorCode/error can be null) and does not throw. Methods: isSuccessful(), isPartial(), isFailed(), getFormat(): ?DocumentFormat, getErrorCode(): ?ErrorCode, getPageText(int $page): ?string, getTableCount(), getChunkCount()
-- DTO `Page`: page: int, text: string, ocr: bool, method: ?string. Method: getMethod(): ?PageMethod
-- DTO `Table`: index: int, page: ?int, markdown: string, rows: list<list<string>>. Methods: getRowCount(), getColumnCount()
-- DTO `Chunk`: index: int, text: string, pages: list<int>, heading: ?string, tokens: int
-- Enums: `DocumentStatus` (success, partial, failed); `DocumentFormat` (pdf, docx, pptx, xlsx, html, image); `PageMethod` (fast, layout, ocr, native); `ErrorCode` (blocked_url, download_failed, too_large, unsupported_format, invalid_document, too_many_pages, conversion_failed, service_unavailable, time_limit = skipped for lack of run time, not billed, retry in a later run)
-- `RateLimitException` (extends `ApiException`, property `retryAfter`): HTTP 429
-- `Client::abort(Run|string $run): array` stops a run, returns raw run data, validates the ID but does not check the owner; when `Config::$timeout` expires the client aborts the run best-effort (request timeout max 10 s) and throws `ApiException` "... and was aborted" (only if the abort succeeded)
-- `SpendingLimitException` (extends `ApiException`, final, property `?string $errorType` = Apify error type from the JSON body, null if unparseable): HTTP 402 (monthly usage or spending limit reached), code 402, message = API message (control characters stripped, capped at 500 characters); thrown on every request (start, poll, dataset, abort), never retried; fix by raising the limit in the Apify Console; catch before `ApiException`
-- `ApiException` (properties `?string $runId`, `?string $statusMessage`; for FAILED/ABORTED/TIMED-OUT runs the message is `Actor run ended with status X: <statusMessage>` when the run has a non-empty string statusMessage, capped at 500 characters in the message and 2000 in the property, control characters stripped; also set on timeout errors when known): failed requests, malformed responses, failed or timed-out runs, unmappable dataset items (message names the item index)
-- Error codes `too_many_pages` and `service_unavailable` are failed rows, not exceptions, with no page price (result row and run start fees apply); the client never resends them. `too_many_pages`: PDF/PPTX/XLSX with more than 2000 pages/slides/sheets or a multi-page image with more than 200 frames, regardless of maxPagesPerDocument; split the file. `service_unavailable`: no usable conversion result for the document (see `error`); it can be sent again in a later run. Results::unprocessed() does not return failed rows.
-- A single bad document does not throw; it returns a ConvertedDocument with status failed, errorCode and error. An unknown status also returns status failed (see rawStatus; errorCode and error can be null).
+## Install and authenticate
+```bash
+composer require bitesizedinsights/pdf-docx-xlsx-to-markdown
+```
 
-## Limits
-- Free Apify plan: 5 runs in total, each converting at most 3 documents (URLs) of at most 5 pages each; Console test runs have the same cap
+- The Apify API token is set only with `Client::setApifyKey(string $apiKey): static`. There is no constructor argument and no `Config` property for it.
+- Without `setApifyKey()` the token is read lazily from `APIFY_API_TOKEN`, then `APIFY_TOKEN`. If both are unset or empty, `DocumentToMarkdown\Exception\MissingApiKeyException` is thrown on the first API call, before any HTTP request.
 
-## Example
+## Minimal example
 ```php
 use DocumentToMarkdown\Client;
 
@@ -48,3 +29,183 @@ $client = (new Client())->setApifyKey(getenv('APIFY_API_TOKEN'));
 
 echo $document->isFailed() ? $document->error : $document->markdown;
 ```
+
+## Client API
+- `Client::__construct(?Config $config = null, ?GuzzleHttp\ClientInterface $http = null, ?Closure $sleeper = null, ?Closure $onRetry = null)`
+  - `$sleeper` (`(Closure(float): void)|null`): Waits the given seconds between retries; replaced in tests.
+  - `$onRetry` (`(Closure(RetryEvent): void)|null`): Called before the wait of each retry, for logging. What it throws is ignored.
+- `Client::setApifyKey(string $apiKey): static` - Set the Apify API key. Without it, `APIFY_API_TOKEN` or `APIFY_TOKEN` from the environment is used.
+- `Client::convert(array $urls, bool $ocr = true, bool $extractTables = true, bool $fastMode = true, int $chunkSize = 0, int $maxPagesPerDocument = 100, ?int $runTimeout = null): list<ConvertedDocument>` - Convert documents to Markdown and return one result per processed document.
+  - `$urls` (`list<string>`): Public http(s) links to PDF, DOCX, PPTX, XLSX, HTML or image files, 1 to 100, up to 50 MB each.
+  - `$ocr` (`bool`): Read scanned pages and images with OCR (billed at the OCR page price).
+  - `$extractTables` (`bool`): Return tables as Markdown and rows of cells.
+  - `$fastMode` (`bool`): Read plain PDF text pages directly (faster, same price).
+  - `$chunkSize` (`int`): Also split into RAG chunks of this many tokens; 0 = none, else 100 to 4000.
+  - `$maxPagesPerDocument` (`int`): Convert only the first N pages of each document, 1 to 200.
+  - `$runTimeout` (`int|null`): Apify's time limit of this run in seconds; overrides `Config::$runTimeout`. Null = use the Config value, 0 = send none (the Actor's own default applies).
+  - Throws: `InvalidArgumentException` when an argument is outside the Actor's input schema limits; `ApiException`; `RateLimitException`; `SpendingLimitException`
+- `Client::convertMany(array $urls, bool $ocr = true, bool $extractTables = true, bool $fastMode = true, int $chunkSize = 0, int $maxPagesPerDocument = 100, ?int $runTimeout = null, int $batchSize = 100): list<ConvertedDocument>` - Like `convert()` for any number of URLs: they are split into batches of at most `$batchSize`, and each batch is a separate Actor run (billed on its own), run one after another.
+  - `$urls` (`array<int|string, string>`): Any number of URLs.
+  - `$batchSize` (`int`): URLs per run, 1 to 100.
+  - Throws: `InvalidArgumentException` when an argument is invalid; nothing was started; `MissingApiKeyException`; `BatchException` when a batch fails for any other reason; it holds the results of the earlier batches
+- `Client::start(array $urls, bool $ocr = true, bool $extractTables = true, bool $fastMode = true, int $chunkSize = 0, int $maxPagesPerDocument = 100, ?int $runTimeout = null): Run` - Start a conversion run and return at once; the run keeps going on Apify. Takes the arguments of `convert()`. Keep `$run->id`, then collect the documents with `wait()` and `results()`, in this or a later process.
+  - `$urls` (`list<string>`): See `convert()`.
+  - `$runTimeout` (`int|null`): See `convert()`.
+  - Throws: `InvalidArgumentException` when an argument is outside the Actor's input schema limits; `ApiException`; `RateLimitException`; `SpendingLimitException`
+- `Client::getRun(string $runId): Run` - Look a run up once, without waiting for it.
+  - Throws: `InvalidArgumentException` when `$runId` is not a well-formed run ID (no request is sent); `ApiException` unknown run (code 404), a run of another actor, or another failed request; `RateLimitException`; `SpendingLimitException`
+- `Client::wait(Run|string $run, ?int $timeout = null): Run` - Wait until the run has finished successfully. Accepts the run from `start()` or just its ID.
+  - `$timeout` (`int|null`): Seconds to wait at most; defaults to `Config::$timeout`.
+  - Throws: `InvalidArgumentException` when the run ID is not well-formed (no request is sent); `ApiException` when the run ends as FAILED, ABORTED or TIMED-OUT or does not finish in time, plus the cases of `getRun()`; `RateLimitException`; `SpendingLimitException`
+- `Client::results(Run|string $run): list<ConvertedDocument>` - Read the documents of a successful run, with the same rows and order as `convert()`. Accepts the run or just its ID. It neither waits nor starts a run, and reading again is not billed as a conversion.
+  - Throws: `InvalidArgumentException` when the run ID is not well-formed (no request is sent); `ApiException` when the run has not succeeded (unfinished, FAILED, ABORTED or TIMED-OUT) or its dataset cannot be read or mapped, plus the cases of `getRun()`; `RateLimitException`; `SpendingLimitException`
+- `Client::abort(Run|string $run): array<mixed>` - Ask Apify to stop a run. Returns the run data in its new state, usually ABORTING or ABORTED.
+  - Throws: `InvalidArgumentException` when the run ID is not well-formed (no request is sent); `ApiException`; `RateLimitException`; `SpendingLimitException`
+- `Results::inputCount(array $urls): int` (static) - Number of documents the Actor sees for these URLs: normalized, empty values and repeats dropped.
+  - `$urls` (`array<int, string>`)
+- `Results::missingIndexes(array $results, array $urls): list<int>` (static) - 1-based positions in the Actor's deduplicated URL list that have no result row, in ascending order.
+  - `$results` (`list<ConvertedDocument>`)
+  - `$urls` (`array<int, string>`): The URLs passed to `convert()`.
+- `Results::isComplete(array $results, array $urls): bool` (static) - True when every document of the deduplicated input has a result row (an empty input is complete).
+  - `$results` (`list<ConvertedDocument>`)
+  - `$urls` (`array<int, string>`): The URLs passed to `convert()`.
+- `Results::unprocessed(array $results, array $urls): array<int, string>` (static) - URLs without a result row, in input order with their original array keys, ready for a second `convert()` call. URLs are matched by their normalized value, so duplicates of a processed document count as processed; a repeated unprocessed URL is returned once.
+  - `$results` (`list<ConvertedDocument>`)
+  - `$urls` (`array<int, string>`): The URLs passed to `convert()`.
+- `convert()` is start, wait and results in one call; it is the only method that aborts a run when its time is up. `start()` takes the arguments of `convert()`; every start is a separately billed run. After an error other than a 429 the run may exist (an error with `runId` means it does): check before starting again.
+- `convertMany()` deduplicates the whole list first (as a run does) and validates every argument before the first run; empty or all-blank input returns `[]` without a request or API key. Batches run one after another, each a separately billed run, and `timeout` and the run timeout apply per batch (a batch of 100 can exceed the default 600 s). A batch with fewer rows than URLs stops the call without an exception: check `Results::unprocessed()`. No batch is ever run again.
+- Rows come back in the order the Actor finished them; match them by `url`. Fewer rows than URLs come back on the free plan (first 3 documents), with duplicate URLs, at the spending limit or after a shutdown; a `time_limit` error row counts as processed. `Results::unprocessed()` returns URLs without a row, not failed rows; pass `array_values()` of it to a second `convert()` call.
+- Validated before any request (`InvalidArgumentException`): 1 to 100 URLs of at most 2048 characters (`convertMany()` takes any number), chunkSize 0 or 100 to 4000, maxPagesPerDocument 1 to 200, negative runTimeout.
+- `wait()` keeps polling on `ABORTING` and `TIMING-OUT`, never aborts and can be called again. A run ID must be 1 to 64 letters and digits, else `InvalidArgumentException` before any request; an unknown ID gives `ApiException` with code 404. `getRun()`, and `wait()`/`results()` given an ID, reject runs of another Actor (one extra GET of the Actor per client unless `Config::$actorId` is the Apify Actor ID); a passed `Run` object is trusted, only its IDs are validated. `abort()` returns the raw run data and does not check the owner.
+
+## Input mapping
+| PHP argument | Actor input key | Sent when |
+|---|---|---|
+| `$urls` | `urls` | always |
+| `$ocr` | `ocr` | always |
+| `$extractTables` | `extractTables` | always |
+| `$fastMode` | `fastMode` | always |
+| `$chunkSize` | `chunkSize` | always |
+| `$maxPagesPerDocument` | `maxPagesPerDocument` | always |
+| `$runTimeout` | not an input key: `timeout` query (seconds) of the run start | resolved value above 0 |
+
+## Result objects
+- `Chunk` (final readonly, JsonSerializable)
+  - Properties: `index: int`, `text: string`, `pages: list<int>`, `heading: ?string`, `tokens: int`
+    - `pages`: Source pages of the chunk.
+  - Methods: `static fromArray(array $data): Chunk`
+  - `toArray(): array<string, mixed>` - The result in the Actor's field names; `self::fromArray()` restores it.
+- `ConvertedDocument` (final readonly, JsonSerializable)
+  - Properties: `rawStatus: string`, `url: string`, `status: DocumentStatus`, `pagesConverted: int`, `ocrPages: int`, `truncated: bool`, `pages: list<Page>`, `tables: list<Table>`, `chunks: list<Chunk>`, `format: ?string`, `title: ?string`, `totalPages: ?int`, `markdown: ?string`, `errorCode: ?string`, `error: ?string`
+    - `rawStatus`: The status string as the Actor sent it; differs from `$status->value` only for an unknown status.
+  - Methods: `isSuccessful(): bool`, `isPartial(): bool`, `isFailed(): bool`, `getTableCount(): int`, `getChunkCount(): int`
+  - `static fromArray(array $data): ConvertedDocument` - A status string unknown to this library maps to `DocumentStatus::Failed` and is kept in `$rawStatus`.
+  - `toArray(): array<string, mixed>` - The result in the Actor's field names; `self::fromArray()` restores it.
+  - `getFormat(): ?DocumentFormat` - The detected type as enum, or null when unknown or not known to this library.
+  - `getErrorCode(): ?ErrorCode` - The failure reason as enum, or null when the document did not fail or the code is not known to this library.
+  - `getPageText(int $page): ?string` - Markdown of one page (1-based), or null when that page is not in the result.
+- `Page` (final readonly, JsonSerializable)
+  - Properties: `page: int`, `text: string`, `ocr: bool`, `method: ?string`
+  - Methods: `static fromArray(array $data): Page`
+  - `toArray(): array<string, mixed>` - The result in the Actor's field names; `self::fromArray()` restores it.
+  - `getMethod(): ?PageMethod` - The conversion method as enum, or null when absent or not known to this library.
+- `RetryEvent` (final readonly) - A failed API request the client is about to repeat, passed to the `$onRetry` callback of the `Client`. It is safe to log: it holds no token, query, request or response body, and the IDs in the path are masked.
+  - Properties: `method: string`, `path: string`, `retry: int`, `maxRetries: int`, `delay: float`, `status: int|null`, `curlError: int|null`
+    - `method`: HTTP method.
+    - `path`: API path with IDs masked, such as `/actor-runs/{id}`.
+    - `retry`: Number of the coming retry, starting at 1.
+    - `maxRetries`: The most retries of this request.
+    - `delay`: Seconds the client waits before this retry.
+    - `status`: HTTP status of the failed request; null without an HTTP error response.
+    - `curlError`: cURL error number of a failure without an HTTP status, when known.
+  - `message(): string` - One log line, such as `Retry 1/3 of GET /actor-runs/{id} in 1.0 s after HTTP 503`.
+- `Run` (final readonly, JsonSerializable) - Handle of an Apify run: keep `$id` to look the run up or collect its results later.
+  - Properties: `id: string`, `status: RunStatus`, `defaultDatasetId: ?string`, `startedAt: ?string`, `finishedAt: ?string`, `statusMessage: ?string`, `actId: ?string`
+  - Methods: `static fromArray(array $data): Run`, `isFinished(): bool`, `isSuccessful(): bool`
+  - `toArray(): array<string, mixed>` - Apify's field names, so the result can be passed back to `fromArray()`.
+- `Table` (final readonly, JsonSerializable)
+  - Properties: `index: int`, `page: ?int`, `markdown: string`, `rows: list<list<string>>`
+  - Methods: `static fromArray(array $data): Table`, `getRowCount(): int`
+  - `toArray(): array<string, mixed>` - The result in the Actor's field names; `self::fromArray()` restores it.
+  - `getColumnCount(): int` - Number of cells in the widest row.
+- `toArray()` uses the Actor's snake_case dataset field names (`pages_converted`, `ocr_pages`, `total_pages`, `error_code`) and `fromArray(toArray())` restores the object; `toArray()['status']` is `rawStatus`.
+- A bad document does not throw: its row has status `failed`, `errorCode` and `error`. An unknown status also maps to `DocumentStatus::Failed` and keeps the original in `rawStatus` (`errorCode` and `error` can be null). Always check `isFailed()` per row.
+
+## Enums
+- `DocumentFormat`: Pdf ('pdf'), Docx ('docx'), Pptx ('pptx'), Xlsx ('xlsx'), Html ('html'), Image ('image')
+- `DocumentStatus`: Success ('success'), Partial ('partial'), Failed ('failed')
+- `ErrorCode`: BlockedUrl ('blocked_url'), DownloadFailed ('download_failed'), TooLarge ('too_large'), UnsupportedFormat ('unsupported_format'), InvalidDocument ('invalid_document'), TooManyPages ('too_many_pages'), ConversionFailed ('conversion_failed'), ServiceUnavailable ('service_unavailable'), TimeLimit ('time_limit')
+- `PageMethod`: Fast ('fast'), Layout ('layout'), Ocr ('ocr'), Native ('native')
+- `RunStatus`: Ready ('READY'), Running ('RUNNING'), Succeeded ('SUCCEEDED'), Failed ('FAILED'), Aborting ('ABORTING'), Aborted ('ABORTED'), TimingOut ('TIMING-OUT'), TimedOut ('TIMED-OUT')
+  - Methods: `isFinished(): bool`
+  - `isFailure(): bool` - Finished without results: failed, aborted or timed out.
+- `Enum::tryFrom()` returns null for unknown values.
+- `too_many_pages` (PDF, PPTX or XLSX with more than 2000 pages, slides or sheets, or a multi-page image with more than 200 frames, regardless of maxPagesPerDocument; split the file) and `service_unavailable` (no usable conversion result, see `error`; it can be sent again in a later run) are failed rows, not exceptions; the client never resends them.
+- `time_limit`: skipped for lack of run time, not billed; send it again in a later run.
+
+## Config, timeouts and retries
+- `Config(string $actorId = 'bite-sized-insights/document-to-markdown', string $baseUrl = 'https://api.apify.com/v2', int $timeout = 600, int $requestTimeout = 90, int $maxRetries = 3, float $retryBaseDelay = 1.0, float $retryMaxDelay = 30.0, ?int $runTimeout = null)`
+
+| Property | Type | Default | Meaning |
+|---|---|---|---|
+| `actorId` | `string` | `'bite-sized-insights/document-to-markdown'` |  |
+| `baseUrl` | `string` | `'https://api.apify.com/v2'` |  |
+| `timeout` | `int` | `600` | Maximum seconds to wait for a run to finish. Covers the run start, polling and retries. |
+| `requestTimeout` | `int` | `90` | Timeout in seconds of a single HTTP request. |
+| `maxRetries` | `int` | `3` | How often a failed request is repeated (0 turns retrying off). Rate limits (429), server errors (5xx) and connection failures are retried; see the README for the exact rules. |
+| `retryBaseDelay` | `float` | `1.0` | Seconds before the first retry; doubles with each further retry, with jitter. |
+| `retryMaxDelay` | `float` | `30.0` | Longest wait before a retry. A `Retry-After` above this is not waited out. |
+| `runTimeout` | `?int` | `null` | Apify's own time limit of the run in seconds, sent as the run's `timeout` when the run is started. Null (default) = same as `$timeout`, so a run cannot outlive the client wait. 0 = send nothing, the Actor's own default limit applies. |
+- `timeout` bounds one `convert()` call (run start, wait and retries). `start()`, `getRun()`, `wait()` (its `$timeout` if given), `results()` (at least 30 s) and `abort()` each get it on their own. `requestTimeout` limits one HTTP request.
+- Run time limit (`timeout` query of the run start only): `$runTimeout` argument, else `Config::$runTimeout`, else `Config::$timeout`; 0 sends nothing (the Actor's own limit).
+- Retried up to `maxRetries` times (0 turns retrying off): 429, 5xx and connection failures. Wait = `min(retryMaxDelay, retryBaseDelay * 2^attempt)` with 50 to 100 percent jitter, never shorter than `Retry-After` (seconds or HTTP date; honoured on 429 and 503). A `Retry-After` above `retryMaxDelay` is not waited out: the error is thrown at once. 402, 408 and other 4xx are never retried.
+- A POST (run start, `abort()`) is repeated only after a 429 or a connection failure that shows the request was never sent (cURL errors 5, 6, 7, 35, Guzzle 8 `ConnectTimeoutException`, or a non-timeout connection failure without a cURL code; on Guzzle 7 never after cURL error 28), because the run may already exist and would be billed twice.
+- A retry whose wait would pass the deadline is skipped and each request timeout is cut to the time left plus 5 s; reading the results of a successful run keeps at least 30 s. When the time of `convert()` runs out it aborts the run (best effort); `wait()` never does.
+
+## Errors
+- `DocumentToMarkdown\Exception\ApiException` (extends `Exception`) - properties: `runId: string|null`, `statusMessage: string|null`
+  - `BatchException` - properties: `results: list<ConvertedDocument>`, `batch: int`, `batchCount: int`, `failedUrls: array<int|string, string>`, `pendingUrls: array<int|string, string>`. A batch of `Client::convertMany()` failed. Every batch is a separate, billed run, so this exception keeps the results of the batches that completed before. The original error is `getPrevious()`; `getCode()`, `$runId` and `$statusMessage` come from the failed batch. No further batch is started and nothing is repeated.
+  - `MissingApiKeyException`
+  - `RateLimitException` - properties: `retryAfter: int`
+  - `SpendingLimitException` - properties: `errorType: string|null`. HTTP 402: the Apify account reached its monthly usage or spending limit (or the feature is not available to it). Never retried; raise the limit in the Apify Console and run again.
+- `InvalidArgumentException`: argument outside the limits or a malformed run ID; thrown before any request, fix the input.
+- `ApiException`: failed request (status in `getCode()`), malformed response, run FAILED, ABORTED or TIMED-OUT, run not finished in time (the message ends with "and was aborted" if `convert()` could abort it), unmappable dataset item (the message names its index). For a failed run the message is `Actor run ended with status X: <statusMessage>` when the run has one (control characters stripped, capped at 500 characters in the message and 2000 in `$statusMessage`). `$runId` is set when a run is involved.
+- `BatchException`: any error in a batch of `convertMany()` (except `MissingApiKeyException` before the first run); `getPrevious()` is the cause. Keep its `results`. The failed run may have converted and billed documents and may still be running: before sending `failedUrls` again, read it with `wait($e->runId)` and `results($e->runId)`, which start no run.
+- `MissingApiKeyException`: no token configured.
+- `RateLimitException`: HTTP 429 after the retries, or `Retry-After` above `retryMaxDelay`; `$e->retryAfter` is the header in seconds, else 60.
+- `SpendingLimitException`: HTTP 402, on any request, never retried; `$errorType` is Apify's error type (null if unreadable). Raise the limit in the Apify Console. Catch it before `ApiException`.
+
+```php
+use DocumentToMarkdown\Exception\ApiException;
+use DocumentToMarkdown\Exception\RateLimitException;
+
+try {
+    $documents = $client->convert($urls);
+} catch (RateLimitException $e) {
+    sleep($e->retryAfter); // then repeat only if no run was started
+} catch (ApiException $e) {
+    error_log("{$e->runId}: {$e->getMessage()}");
+}
+```
+
+## Rules for agents
+- Do pass the token with `setApifyKey()` or the environment; never put it in `Config` or a constructor argument.
+- Do check `isFailed()` on every returned row and match rows by `url`, not by position.
+- Do use named arguments for the optional parameters.
+- Do raise `timeout` or lower the number of URLs per call for large or scanned files.
+- Do inject a Guzzle `MockHandler` client and a no-op `$sleeper` in tests.
+- Don't wrap `convert()` in your own retry loop: the client already retries what is safe, and every new call bills a new run.
+- Don't call `start()` again after an error without checking whether a run was already created.
+- Don't pass local file paths: only public http(s) links are accepted.
+
+## Limits
+- Up to 100 URLs per run, 50 MB per file, 1 to 200 converted pages per document.
+- Not supported: legacy DOC, PPT and XLS files, plain text, archives and password-protected files.
+- Free Apify plan: 5 runs in total, each converting at most 3 documents (URLs) of at most 5 pages each; Console test runs have the same cap.
+
+## Optional
+- [README](https://github.com/bitesizedinsights/pdf-docx-xlsx-to-markdown-php/blob/master/README.md): usage and examples
+- [Examples](https://github.com/bitesizedinsights/pdf-docx-xlsx-to-markdown-php/tree/master/examples): runnable scripts
+- [Actor](https://apify.com/bite-sized-insights/document-to-markdown): the underlying Apify Actor
+- [Packagist](https://packagist.org/packages/bitesizedinsights/pdf-docx-xlsx-to-markdown)
+- [Changelog](https://github.com/bitesizedinsights/pdf-docx-xlsx-to-markdown-php/blob/master/CHANGELOG.md)
