@@ -15,6 +15,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- `llm.txt` has a fixed outline; its API, DTO, enum, `Config` and exception reference is generated from the code (`composer llm`) and `composer check` fails when it is out of date.
 - A run reported as `ABORTING` or `TIMING-OUT` while `convert()` waits is now polled until it has ended (and reported as `ABORTED` or `TIMED-OUT`) instead of failing with `unknown run status`. Run and dataset IDs in API responses must be alphanumeric.
 - Failed, aborted and timed-out run errors now read `Actor run ended with status X: <statusMessage>` when the run has a non-empty string `statusMessage` (control characters stripped, capped at 500 characters); unchanged otherwise.
 - Behavior change: starting a run now sends Apify's run `timeout` (seconds) as a query parameter of the run-start request, by default the value of `Config::$timeout`, so a run can no longer outlive the time the client is willing to wait. Set `Config::$runTimeout = 0` (or pass `runTimeout: 0` per call) to send nothing and keep the Actor's own default limit.
