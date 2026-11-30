@@ -24,6 +24,24 @@ function documentRows(array $urls): Response
 }
 
 /**
+ * The dataset responses for these rows, page by page as the client reads them.
+ *
+ * @param  list<string>  $urls
+ * @return list<Response>
+ */
+function documentPages(array $urls): array
+{
+    $pages = array_map(
+        static fn (array $page): Response => documentRows($page)
+            ->withHeader('X-Apify-Pagination-Total', (string) count($urls)),
+        array_chunk($urls, 25),
+    );
+
+    // A full last page is followed by a request that returns nothing.
+    return count($urls) % 25 === 0 ? [...$pages, jsonResponse(200, [])] : $pages;
+}
+
+/**
  * Responses of successful runs, one per batch, that return a row for every URL.
  *
  * @param  list<string>  $urls
@@ -35,7 +53,7 @@ function batchResponses(array $urls, int $size = 100): array
 
     foreach (array_chunk($urls, max(1, $size)) as $number => $batch) {
         $responses[] = runResponse(id: "run{$number}", datasetId: "ds{$number}");
-        $responses[] = documentRows($batch);
+        array_push($responses, ...documentPages($batch));
     }
 
     return $responses;
@@ -82,7 +100,8 @@ test('convertMany splits at the batch limit and aggregates all results in order'
     expect(documentUrls($result))->toBe($urls)
         ->and(array_map(static fn (array $body): int => count((array) $body['urls']), startedRuns($history)))
         ->toBe($sizes)
-        ->and($history)->toHaveCount(2 * count($sizes))
+        // Per batch: the run start and one dataset request per page of 25 rows, plus one more after a full last page.
+        ->and($history)->toHaveCount(array_sum(array_map(static fn (int $size): int => 2 + intdiv($size, 25), $sizes)))
         ->and(Results::isComplete($result, $urls))->toBeTrue();
 })->with([
     'one' => [1, [1]],

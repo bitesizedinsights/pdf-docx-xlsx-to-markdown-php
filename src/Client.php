@@ -21,6 +21,7 @@ use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\GuzzleException;
 use InvalidArgumentException;
 use JsonException;
+use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
 final class Client
@@ -33,6 +34,9 @@ final class Client
 
     /** Minimum seconds for reading the results of a successful run, even when the deadline is nearly used up. */
     private const RESULTS_WINDOW_SECONDS = 30;
+
+    /** Dataset rows per request; kept small because a row holds a whole document. */
+    private const DATASET_PAGE_SIZE = 25;
 
     /** Longest wait Apify allows per request. */
     private const MAX_WAIT_SECONDS = 60;
@@ -728,17 +732,9 @@ final class Client
      */
     private function fetchDocuments(Run $run, float $deadline): array
     {
-        $items = $this->request(
-            'GET',
-            "/datasets/{$this->datasetId($run)}/items",
-            ['query' => ['format' => 'json']],
-            deadline: $deadline,
-            runId: $run->id,
-        );
-
         $documents = [];
 
-        foreach (array_values($items) as $index => $item) {
+        foreach ($this->fetchItems($run, $deadline) as $index => $item) {
             try {
                 if (! is_array($item)) {
                     throw new InvalidArgumentException('Item must be an object');
@@ -756,6 +752,53 @@ final class Client
         }
 
         return $documents;
+    }
+
+    /**
+     * All rows of the run's dataset, read page by page. All pages share the deadline; each has its own retries.
+     *
+     * Reading ends with an empty page, or with a short one unless `X-Apify-Pagination-Total` says that rows are left.
+     * A full page is always followed by another request, as that total may lag behind the stored rows. No item filter
+     * (`clean`, `skipEmpty`, `skipHidden`) is sent, so the next offset is the number of rows received.
+     *
+     * @return list<mixed>
+     *
+     * @throws ApiException also when the deadline passes before the last page; rows are never returned in part
+     */
+    private function fetchItems(Run $run, float $deadline): array
+    {
+        $path = "/datasets/{$this->datasetId($run)}/items";
+        $items = [];
+        $offset = 0;
+
+        while (true) {
+            $response = null;
+            $page = $this->request(
+                'GET',
+                $path,
+                ['query' => ['format' => 'json', 'offset' => $offset, 'limit' => self::DATASET_PAGE_SIZE]],
+                deadline: $deadline,
+                runId: $run->id,
+                received: $response,
+            );
+            $count = count($page);
+            $offset += $count;
+            array_push($items, ...array_values($page));
+
+            $total = $response?->getHeaderLine('X-Apify-Pagination-Total') ?? '';
+            $rowsLeft = ctype_digit($total) && $offset < (int) $total;
+
+            if ($count === 0 || ($count < self::DATASET_PAGE_SIZE && ! $rowsLeft)) {
+                return $items;
+            }
+
+            if (microtime(true) >= $deadline) {
+                throw new ApiException(
+                    "Reading the dataset did not finish in time, {$offset} rows were read",
+                    runId: $run->id,
+                );
+            }
+        }
     }
 
     /**
@@ -789,7 +832,7 @@ final class Client
 
     /**
      * Sends a request, retrying what `Support\Retrier` allows. With a deadline, `$retrySkipped` is set when
-     * only the deadline prevented a retry.
+     * only the deadline prevented a retry. `$received` is set to the response of a successful request.
      *
      * @param  array<string, mixed>  $options
      * @return array<mixed>
@@ -807,6 +850,7 @@ final class Client
         ?float $deadline = null,
         bool &$retrySkipped = false,
         ?string $runId = null,
+        ?ResponseInterface &$received = null,
     ): array {
         $options['headers'] = [
             'Authorization' => 'Bearer '.$this->resolveApiKey(),
@@ -839,6 +883,8 @@ final class Client
             if (! is_array($decoded)) {
                 throw new ApiException('Invalid API response: unexpected JSON', runId: $runId);
             }
+
+            $received = $response;
 
             return $decoded;
         }

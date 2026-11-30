@@ -15,6 +15,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- Results are now read from the dataset in pages of 25 rows (`offset`/`limit`) instead of with one request; `convert()`, `convertMany()` and `results()` still return the complete list. A run with 25 or more rows takes more than one dataset request (relevant for mocked HTTP in tests). If the time limit is up and another page is still needed, an `ApiException` with the run ID is thrown instead of a partial list.
 - `llm.txt` has a fixed outline; its API, DTO, enum, `Config` and exception reference is generated from the code (`composer llm`) and `composer check` fails when it is out of date.
 - A run reported as `ABORTING` or `TIMING-OUT` while `convert()` waits is now polled until it has ended (and reported as `ABORTED` or `TIMED-OUT`) instead of failing with `unknown run status`. Run and dataset IDs in API responses must be alphanumeric.
 - Failed, aborted and timed-out run errors now read `Actor run ended with status X: <statusMessage>` when the run has a non-empty string `statusMessage` (control characters stripped, capped at 500 characters); unchanged otherwise.

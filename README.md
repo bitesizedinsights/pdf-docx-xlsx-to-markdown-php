@@ -322,6 +322,8 @@ Failed requests are retried automatically, by default up to 3 times with exponen
 
 **Overall time limit:** `Config::$timeout` also bounds the retries. For `convert()` it covers the run start, the wait for the run and all retries: no retry is started whose wait would pass it, and the timeout of each request is cut to the time left plus 5 seconds. Reading the results of a successful run always gets at least 30 seconds, so a call can take somewhat longer than `timeout`. If polling fails because this time is used up (a skipped retry, or a request that outlived it), the client aborts the run (best effort) and the error of that last request is thrown.
 
+**Reading results in pages:** `convert()`, `convertMany()` and `results()` read the run's dataset in pages of 25 rows (`offset`/`limit`) and still return one complete list, so there is nothing to configure. A run with 25 or more rows takes more than one dataset request. Reading ends with an empty page, or with a short one unless Apify's `X-Apify-Pagination-Total` header says that rows are left. All pages share the time limit and each has its own retries. If the time is up and another page is still needed, an `ApiException` with `$runId` is thrown instead of returning a part of the rows; read the run again with `results($e->runId)`, which starts no run, and raise `timeout` if needed. The list is still held in memory as a whole.
+
 `start()`, `getRun()`, `wait()`, `results()` and `abort()` called on their own each get this limit (`wait()` uses its `$timeout` argument if given, `results()` allows at least 30 seconds). `wait()` never aborts.
 
 ```php

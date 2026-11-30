@@ -152,7 +152,7 @@ test('results by ID reads the dataset of an own succeeded run', function () {
 
     expect($client->results('run1'))->toHaveCount(1)
         ->and(sentRequests($history)[2])->toBe('GET /v2/datasets/ds1/items')
-        ->and($history[2]['request']->getUri()->getQuery())->toBe('format=json');
+        ->and($history[2]['request']->getUri()->getQuery())->toBe('format=json&offset=0&limit=25');
 });
 
 test('wait and results never touch a run of another actor', function (string $method) {
